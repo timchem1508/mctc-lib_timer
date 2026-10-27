@@ -269,6 +269,7 @@ subroutine build_list(self, screen, mol, error, wsc)
    real(wp) :: cutoff2, lat_inv(3, 3), cell_w(3), min_xyz(3), zero_vec(3), r2, det
 
    integer, allocatable :: cnt(:), icnt(:), self_tridx(:)
+   real(wp), allocatable :: self_r2(:)
    integer(i8), allocatable :: tridx(:)
    real(wp), allocatable :: trans(:, :)
 
@@ -331,29 +332,31 @@ subroutine build_list(self, screen, mol, error, wsc)
       grid%single = grid%trmap(0, 0, 0) > 0
    end if
 
-   ! 4. Resolve diagonal self-images, which are independent of the atom.
+   ! 4. Resolve the candidate self-images of the diagonal, which are independent
+   ! of the atom, the screening selects among them for each atom.
    ! An image list with one entry per translation holds all images.
-   allocate(self_tridx(size(self%trans, 2)))
+   allocate(self_tridx(size(self%trans, 2)), self_r2(size(self%trans, 2)))
    if (use_wsc) then
       zero_vec = 0.0_wp
       call find_wsc_pairs(self%trans, zero_vec, nimg_count, self_tridx, r2)
       if (nimg_count > 0 .and. r2 <= cutoff2) nself = nimg_count
+      self_r2(:nself) = r2
    else if (periodic) then
       do itr = 1, size(self%trans, 2)
          r2 = sum(self%trans(:, itr)**2)
-         if (r2 > cutoff2 .or. r2 < epsilon(0.0_wp)) cycle
+         if (r2 < epsilon(0.0_wp)) cycle
          nself = nself + 1
          self_tridx(nself) = itr
+         self_r2(nself) = r2
       end do
    end if
-   nimg_max = nself
 
    ! 5. Counting pass, determines the exact size of every CSR array
    allocate(cnt(nat), source=0)
    allocate(icnt(nat), source=0)
    allocate(tridx(nat + 1), source=1_i8)
    call neighbor_pass(self, screen, grid, use_wsc, .false., cnt, icnt, tridx, &
-      & self_tridx(:nself), nimg_max, error)
+      & self_tridx(:nself), self_r2(:nself), nimg_max, error)
    if (allocated(error)) return
 
    ! 6. Offsets of each atom in the neighbor and the translation map
@@ -374,7 +377,7 @@ subroutine build_list(self, screen, mol, error, wsc)
 
    ! 8. Filling pass
    call neighbor_pass(self, screen, grid, use_wsc, .true., cnt, icnt, tridx, &
-      & self_tridx(:nself), nimg_max, error)
+      & self_tridx(:nself), self_r2(:nself), nimg_max, error)
    if (allocated(error)) return
 
    ! 9. The Wigner-Seitz images belong to the Wigner-Seitz cell
@@ -392,7 +395,7 @@ end subroutine build_list
 
 !> Counting and filling pass over all cell pairs
 subroutine neighbor_pass(self, screen, grid, use_wsc, lstore, cnt, icnt, tridx, &
-   & self_tridx, nimg_max, error)
+   & self_tridx, self_r2, nimg_max, error)
 
    !> Instance of the neighborlist, filled if lstore is set
    type(csr_list), intent(inout) :: self
@@ -418,8 +421,11 @@ subroutine neighbor_pass(self, screen, grid, use_wsc, lstore, cnt, icnt, tridx, 
    !> Offset of each atom in the translation map, only used when storing
    integer(i8), intent(in) :: tridx(:)
 
-   !> Translation indices of the diagonal entry
+   !> Translation indices of the candidate images of the diagonal entry
    integer, intent(in) :: self_tridx(:)
+
+   !> Squared distance of the candidate images of the diagonal entry
+   real(wp), intent(in) :: self_r2(:)
 
    !> Largest number of images found for a single pair
    integer, intent(inout) :: nimg_max
@@ -439,7 +445,6 @@ subroutine neighbor_pass(self, screen, grid, use_wsc, lstore, cnt, icnt, tridx, 
    integer, allocatable :: jcl(:), itrl(:), tridx_arr(:)
 
    nsten = size(grid%off, 2)
-   nself = size(self_tridx)
    complete = self%complete
    allocate(trans, source=self%trans)
    lnltr = grid%periodic
@@ -450,11 +455,11 @@ subroutine neighbor_pass(self, screen, grid, use_wsc, lstore, cnt, icnt, tridx, 
    !$omp parallel default(none)&
    !$omp& private(ic, shift, ns, jc, lcatidx, lcatidxst, lcatidxfin) &
    !$omp& private(checkat, checkatst, checkatfin, tr, trst, trfin) &
-   !$omp& private(iat, jat, nn, nnst, inn, nimgs, nimg_count, tridx_arr) &
+   !$omp& private(iat, jat, nn, nnst, inn, nimgs, nself, nimg_count, tridx_arr) &
    !$omp& private(pos, itp, itpst) &
    !$omp& private(xi, yi, zi, xit, yit, zit, dx, dy, dz, r2, r2_min, vec) &
    !$omp& private(jcl, itrl, include) &
-   !$omp& shared(grid, error, self, lstore, tridx, cnt, icnt, nself, self_tridx) &
+   !$omp& shared(grid, error, self, lstore, tridx, cnt, icnt, self_tridx, self_r2) &
    !$omp& shared(screen, complete, use_wsc, lnltr, nsten, ntr, trans) &
    !$omp& reduction(max: nmax)
    ! An image list with one entry per translation holds all images of a pair
@@ -477,6 +482,19 @@ subroutine neighbor_pass(self, screen, grid, use_wsc, lstore, cnt, icnt, tridx, 
          yi = grid%y(lcatidx)
          zi = grid%z(lcatidx)
 
+         ! Self-images of the diagonal kept by the screening, the same in the
+         ! counting and the filling pass
+         nself = 0
+         if (lnltr) then
+            do inn = 1, size(self_tridx)
+               call screen%check_pair(iat, iat, self_r2(inn), include)
+               if (.not. include) cycle
+               nself = nself + 1
+               tridx_arr(nself) = self_tridx(inn)
+            end do
+            nmax = max(nmax, nself)
+         end if
+
          nn = 0
          nimgs = nself
          pos = 0_i8
@@ -489,7 +507,7 @@ subroutine neighbor_pass(self, screen, grid, use_wsc, lstore, cnt, icnt, tridx, 
             if (lnltr) then
                itp = tridx(iat)
                self%inltr(pos) = itp
-               self%nltr(itp:itp + nself - 1) = self_tridx
+               self%nltr(itp:itp + nself - 1) = tridx_arr(:nself)
             end if
          end if
 
