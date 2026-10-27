@@ -14,7 +14,7 @@
 
 !> Unit tests for compressed sparse row neighborlists
 module test_csrlist_linal
-   use mctc_csrlist, only : csr_list, new_csr_list, spgemv_csr, &
+   use mctc_csrlist, only : distance_screening, csr_list, new_csr_list, spgemv_csr, &
       & spsymv_csr, spmm_csr, spmspv_csr
    use mctc_cutoff, only : get_lattice_points
    use mctc_env, only : wp, i8, timer_type, format_time
@@ -541,6 +541,7 @@ subroutine test_periodic_gen(error, complete)
    real(wp), parameter :: cutoff = 12.0_wp
    type(structure_type) :: mol
    type(csr_list) :: list
+   type(distance_screening) :: screen
    integer :: iat, jat, itr
    integer(i8) :: kat, img
    real(wp) :: r2
@@ -550,7 +551,7 @@ subroutine test_periodic_gen(error, complete)
    call get_lattice_points(mol%periodic, mol%lattice, cutoff, trans, error)
    if (allocated(error)) return
 
-   call new_csr_list(list, mol, error, cutoff=cutoff, trans=trans, complete=complete)
+   call new_csr_list(list, screen, mol, error, cutoff=cutoff, trans=trans, complete=complete)
    if (allocated(error)) return
 
    ! Dense reference, summed over all images within the cutoff

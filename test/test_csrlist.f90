@@ -15,7 +15,7 @@
 !> Unit tests for compressed sparse row neighborlists
 module test_csrlist
    use mctc_csrlist, only : csr_list, new_csr_list, compute_grid, &
-      & get_linked_cell, grid_type
+      & get_linked_cell, grid_type, distance_screening
    use mctc_cutoff, only : get_lattice_points, wrap_to_central_cell
    use mctc_env, only : wp, i8, timer_type, format_time
    use mctc_env_testing, only : new_unittest, unittest_type, error_type, &
@@ -258,13 +258,14 @@ subroutine test_distance(error, mol, cutoff, trans, cmp)
    logical, intent(in) :: cmp
 
    type(csr_list), allocatable :: list
+   type(distance_screening) :: screen
 
    real(wp) :: vec(3)
    integer :: iat, jat
    integer(i8) :: kat, itr
 
    allocate(list)
-   call new_csr_list(list, mol, error, cutoff=cutoff, trans=trans, complete=cmp)
+   call new_csr_list(list, screen, mol, error, cutoff=cutoff, trans=trans, complete=cmp)
    if (allocated(error)) return
 
    do iat = 1, mol%nat
@@ -310,13 +311,14 @@ subroutine test_mol_list_gen(error, mol, cutoff, trans, cmp)
    logical, intent(in) :: cmp
 
    type(csr_list), allocatable :: list
+   type(distance_screening) :: screen
 
    integer, allocatable :: ref_ptr(:), ref_list(:), ref_nltr(:)
    integer :: iat, jat
    integer(i8) :: kat
 
    allocate(list)
-   call new_csr_list(list, mol, error, cutoff=cutoff, trans=trans, complete=cmp)
+   call new_csr_list(list, screen, mol, error, cutoff=cutoff, trans=trans, complete=cmp)
    if (allocated(error)) return
 
    allocate(ref_ptr(mol%nat + 1))
@@ -368,6 +370,7 @@ subroutine test_pbc_list_gen(error, mol, cutoff, trans, cmp)
    logical, intent(in) :: cmp
 
    type(csr_list), allocatable :: list
+   type(distance_screening) :: screen
 
    ! Reference list with one entry for every image
    integer, allocatable :: ref_ptr(:), ref_list(:), ref_nltr(:)
@@ -376,7 +379,7 @@ subroutine test_pbc_list_gen(error, mol, cutoff, trans, cmp)
    integer(i8) :: kat, itr
 
    allocate(list)
-   call new_csr_list(list, mol, error, cutoff=cutoff, trans=trans, complete=cmp)
+   call new_csr_list(list, screen, mol, error, cutoff=cutoff, trans=trans, complete=cmp)
    if (allocated(error)) return
 
    allocate(ref_ptr(mol%nat + 1))
@@ -463,13 +466,14 @@ subroutine test_wsc(error, mol, cutoff, cmp, ref_list, ref_nimg)
    integer, intent(in) :: ref_nimg(:)
 
    type(csr_list), allocatable :: list
+   type(distance_screening) :: screen
    type(wignerseitz_cell) :: wsc
    integer :: iat, jat, ntr, tridx
    integer(i8) :: itr, kat
    real(wp) :: vec(3)
 
    allocate(list)
-   call new_csr_list(list, mol, error, wsc, cutoff=cutoff, complete=cmp)
+   call new_csr_list(list, screen, mol, error, wsc, cutoff=cutoff, complete=cmp)
    if (allocated(error)) return
 
    do iat = 1, mol%nat
@@ -1092,6 +1096,7 @@ subroutine test_wsc_parity_gen(error, mol, cutoff)
    real(wp), intent(in) :: cutoff
 
    type(csr_list) :: list
+   type(distance_screening) :: screen
    type(wignerseitz_cell) :: dense, wsc
    integer :: iat, jat, img, jmg, nimg, nref
    integer(i8) :: kat, itr
@@ -1101,7 +1106,7 @@ subroutine test_wsc_parity_gen(error, mol, cutoff)
    call new_wignerseitz_cell(dense, mol, error)
    if (allocated(error)) return
 
-   call new_csr_list(list, mol, error, wsc, cutoff=cutoff, complete=.true.)
+   call new_csr_list(list, screen, mol, error, wsc, cutoff=cutoff, complete=.true.)
    if (allocated(error)) return
 
    do iat = 1, mol%nat
@@ -1364,12 +1369,13 @@ subroutine test_wsc_reuse(error)
    type(error_type), allocatable, intent(out) :: error
    type(structure_type) :: mol
    type(csr_list) :: list
+   type(distance_screening) :: screen
    type(wignerseitz_cell) :: wsc
 
    call get_structure(mol, "nacl")
-   call new_csr_list(list, mol, error, wsc=wsc, cutoff=5.0_wp)
+   call new_csr_list(list, screen, mol, error, wsc=wsc, cutoff=5.0_wp)
    if (allocated(error)) return
-   call new_csr_list(list, mol, error, wsc=wsc, cutoff=29.0_wp)
+   call new_csr_list(list, screen, mol, error, wsc=wsc, cutoff=29.0_wp)
    if (allocated(error)) return
    if (any(wsc%nimg_list /= [12, 6, 12])) then
       call test_failed(error, "Unexpected image counts after reusing wignerseitz_cell")
@@ -1377,7 +1383,7 @@ subroutine test_wsc_reuse(error)
    end if
 
    mol%nat = 0
-   call new_csr_list(list, mol, error, wsc=wsc, cutoff=5.0_wp)
+   call new_csr_list(list, screen, mol, error, wsc=wsc, cutoff=5.0_wp)
    if (allocated(error)) return
    call check(error, size(wsc%nimg_list), 0)
 
@@ -1389,10 +1395,11 @@ subroutine test_empty_structure(error)
    type(error_type), allocatable, intent(out) :: error
    type(structure_type) :: mol
    type(csr_list) :: list
+   type(distance_screening) :: screen
 
    call get_structure(mol, "nacl")
    mol%nat = 0
-   call new_csr_list(list, mol, error, cutoff=5.0_wp)
+   call new_csr_list(list, screen, mol, error, cutoff=5.0_wp)
    if (allocated(error)) return
    if (.not.allocated(list%nlat) .or. .not.allocated(list%nltr) &
       & .or. .not.allocated(list%inltr)) then
@@ -1415,6 +1422,7 @@ subroutine test_single_atom_large_cell(error)
 
    type(structure_type) :: mol
    type(csr_list) :: list
+   type(distance_screening) :: screen
    real(wp), allocatable :: trans(:, :)
 
    real(wp), parameter :: cutoff = 5.0_wp
@@ -1429,7 +1437,7 @@ subroutine test_single_atom_large_cell(error)
    call get_lattice_points(mol%periodic, mol%lattice, cutoff, trans, error)
    if (allocated(error)) return
 
-   call new_csr_list(list, mol, error, cutoff=cutoff, trans=trans)
+   call new_csr_list(list, screen, mol, error, cutoff=cutoff, trans=trans)
    if (allocated(error)) return
 
    call check(error, size(list%nlat), 1)
@@ -1453,6 +1461,7 @@ subroutine test_single_atom_small_cell(error)
 
    type(structure_type) :: mol
    type(csr_list) :: list
+   type(distance_screening) :: screen
    real(wp), allocatable :: trans(:, :)
 
    real(wp), parameter :: cutoff = 7.0_wp
@@ -1467,7 +1476,7 @@ subroutine test_single_atom_small_cell(error)
    call get_lattice_points(mol%periodic, mol%lattice, cutoff, trans, error)
    if (allocated(error)) return
 
-   call new_csr_list(list, mol, error, cutoff=cutoff, trans=trans)
+   call new_csr_list(list, screen, mol, error, cutoff=cutoff, trans=trans)
    if (allocated(error)) return
 
    call check(error, size(list%nlat), 1)
