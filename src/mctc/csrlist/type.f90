@@ -355,7 +355,7 @@ subroutine build_list(self, screen, mol, error, wsc)
    allocate(cnt(nat), source=0)
    allocate(icnt(nat), source=0)
    allocate(tridx(nat + 1), source=1_i8)
-   call neighbor_pass(self, screen, grid, use_wsc, .false., cnt, icnt, tridx, &
+   call neighbor_pass(self, screen, mol, grid, use_wsc, .false., cnt, icnt, tridx, &
       & self_tridx(:nself), self_r2(:nself), nimg_max, error)
    if (allocated(error)) return
 
@@ -376,7 +376,7 @@ subroutine build_list(self, screen, mol, error, wsc)
    end if
 
    ! 8. Filling pass
-   call neighbor_pass(self, screen, grid, use_wsc, .true., cnt, icnt, tridx, &
+   call neighbor_pass(self, screen, mol, grid, use_wsc, .true., cnt, icnt, tridx, &
       & self_tridx(:nself), self_r2(:nself), nimg_max, error)
    if (allocated(error)) return
 
@@ -394,7 +394,7 @@ subroutine build_list(self, screen, mol, error, wsc)
 end subroutine build_list
 
 !> Counting and filling pass over all cell pairs
-subroutine neighbor_pass(self, screen, grid, use_wsc, lstore, cnt, icnt, tridx, &
+subroutine neighbor_pass(self, screen, mol, grid, use_wsc, lstore, cnt, icnt, tridx, &
    & self_tridx, self_r2, nimg_max, error)
 
    !> Instance of the neighborlist, filled if lstore is set
@@ -402,6 +402,9 @@ subroutine neighbor_pass(self, screen, grid, use_wsc, lstore, cnt, icnt, tridx, 
 
    !> Screening instance
    class(screening_type), intent(in) :: screen
+
+   !> Structure type
+   type(structure_type), intent(in) :: mol
 
    !> Cell-sorted linked cell grid
    type(grid_type), intent(in) :: grid
@@ -460,7 +463,7 @@ subroutine neighbor_pass(self, screen, grid, use_wsc, lstore, cnt, icnt, tridx, 
    !$omp& private(xi, yi, zi, xit, yit, zit, dx, dy, dz, r2, r2_min, vec) &
    !$omp& private(jcl, itrl, include) &
    !$omp& shared(grid, error, self, lstore, tridx, cnt, icnt, self_tridx, self_r2) &
-   !$omp& shared(screen, complete, use_wsc, lnltr, nsten, ntr, trans) &
+   !$omp& shared(screen, mol, complete, use_wsc, lnltr, nsten, ntr, trans) &
    !$omp& reduction(max: nmax)
    ! An image list with one entry per translation holds all images of a pair
    allocate(jcl(nsten), itrl(nsten), tridx_arr(size(trans, 2)))
@@ -487,7 +490,7 @@ subroutine neighbor_pass(self, screen, grid, use_wsc, lstore, cnt, icnt, tridx, 
          nself = 0
          if (lnltr) then
             do inn = 1, size(self_tridx)
-               call screen%check_pair(iat, iat, self_r2(inn), include)
+               call screen%check_pair(mol, iat, iat, self_r2(inn), include)
                if (.not. include) cycle
                nself = nself + 1
                tridx_arr(nself) = self_tridx(inn)
@@ -549,7 +552,7 @@ subroutine neighbor_pass(self, screen, grid, use_wsc, lstore, cnt, icnt, tridx, 
                   r2 = dx*dx + dy*dy + dz*dz
                   ! The atom itself is already stored as the diagonal entry
                   if (r2 < epsilon(0.0_wp)) cycle
-                  call screen%check_pair(iat, grid%cellatidx(checkat), r2, include)
+                  call screen%check_pair(mol, iat, grid%cellatidx(checkat), r2, include)
                   if (.not. include) cycle
                   nn = nn + 1
                   if (lstore) self%nlat(pos + nn) = grid%cellatidx(checkat)
@@ -578,7 +581,7 @@ subroutine neighbor_pass(self, screen, grid, use_wsc, lstore, cnt, icnt, tridx, 
                   vec(3) = zi - grid%z(checkat)
                   call find_wsc_pairs(trans, vec, nimg_count, tridx_arr, r2_min)
                   if (nimg_count <= 0) cycle
-                  call screen%check_pair(iat, jat, r2_min, include)
+                  call screen%check_pair(mol, iat, jat, r2_min, include)
                   if (.not. include) cycle
                else
                   xit = xi - grid%x(checkat)
@@ -590,7 +593,7 @@ subroutine neighbor_pass(self, screen, grid, use_wsc, lstore, cnt, icnt, tridx, 
                      dz = zit - trans(3, tr)
                      r2 = dx*dx + dy*dy + dz*dz
                      if (r2 < epsilon(0.0_wp)) cycle
-                     call screen%check_pair(iat, jat, r2, include)
+                     call screen%check_pair(mol, iat, jat, r2, include)
                      if (.not. include) cycle
                      nimg_count = nimg_count + 1
                      tridx_arr(nimg_count) = tr
@@ -641,10 +644,13 @@ subroutine neighbor_pass(self, screen, grid, use_wsc, lstore, cnt, icnt, tridx, 
 end subroutine neighbor_pass
 
 !> Include a pair of atoms if it lies within the cutoff radius
-subroutine check_pair_distance(self, iatom, jatom, r2, include)
+subroutine check_pair_distance(self, mol, iatom, jatom, r2, include)
 
    !> Distance screening type instance
    class(distance_screening), intent(in) :: self
+
+   !> Structure type
+   type(structure_type), intent(in) :: mol
 
    !> Index of the first atom
    integer, intent(in) :: iatom
