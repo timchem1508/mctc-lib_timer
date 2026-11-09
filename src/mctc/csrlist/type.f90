@@ -94,8 +94,9 @@ module mctc_csrlist_type
    implicit none
    private
 
-   public :: csr_list, new_csr_list, compute_grid, get_linked_cell, grid_type
+   public :: csr_list, new_csr_list, compute_grid, grid_type
    public :: distance_screening
+
 
    !> Neighborlist in CSR format
    type :: csr_list
@@ -970,7 +971,7 @@ subroutine build_shift_map(grid, trans, lat_inv)
 
 end subroutine build_shift_map
 
-!> Computes linked cell grid
+!> Compute the linked cell grid
 subroutine compute_grid(mol, cutoff, grid, det, lat_inv, cell_w, origin)
 
    !> Structure type
@@ -1047,9 +1048,6 @@ subroutine compute_grid(mol, cutoff, grid, det, lat_inv, cell_w, origin)
          dir(:, 1) = crossprod(grid_basis(:, p_axes(1)), grid_basis(:, p_axes(2)))
          dir(:, 1) = dir(:, 1) / norm2(dir(:, 1))
 
-      case default
-         ! Fully periodic: the basis is already complete
-
       end select
 
       ! Replace the nonperiodic basis vectors with the atomic extent along them
@@ -1070,8 +1068,9 @@ subroutine compute_grid(mol, cutoff, grid, det, lat_inv, cell_w, origin)
 
       if (present(lat_inv)) lat_inv = matinv_3x3(grid_basis)
 
-      ! Height along a_i is the volume over the area of the opposite face,
-      ! at least one linked cell per direction with a height >= cutoff
+      ! Perpendicular height Hi along a_i is the volume over the area of the
+      ! opposite face (a2 x a3, a3 x a1, a1 x a2). Number of cells: must be at
+      ! least 1, and linked cell height >= cutoff
       do i = 1, 3
          normal = crossprod(grid_basis(:, mod(i, 3) + 1), &
             & grid_basis(:, mod(i + 1, 3) + 1))
@@ -1088,76 +1087,5 @@ subroutine compute_grid(mol, cutoff, grid, det, lat_inv, cell_w, origin)
 
 end subroutine compute_grid
 
-!> Build a linked cell list. Returns the chain-ordered lists 'head' and 'nxt'.
-subroutine get_linked_cell(mol, n_xyz, head, nxt, lat_inv, cell_w)
-   !> Stucture type
-   type(structure_type), intent(in) :: mol
-
-   !> Number of linked cells along the x, y, and z directions
-   integer, intent(in) :: n_xyz(3)
-
-   !> Flattened cell-to-atom chain heads list
-   integer, intent(out) :: head(:)
-
-   !> Next atom in each linked-cell chain, indexed by atom
-   integer, intent(out) :: nxt(:)
-
-   !> Inverse of the lattice matrix
-   real(wp), intent(in), optional :: lat_inv(3, 3)
-
-   !> Width of each grid cell
-   real(wp), intent(in), optional :: cell_w(3)
-
-   integer :: iat, ix, iy, iz, ic
-   real(wp) :: fract(3), min_xyz(3)
-
-   head = 0
-
-   if (any(mol%periodic) .and. present(lat_inv)) then
-      !$omp parallel do default(none) &
-      !$omp private(iat, fract, ix, iy, iz, ic) &
-      !$omp shared(head, nxt, n_xyz, lat_inv, mol)
-      do iat = 1, mol%nat
-         fract(:) = matmul(lat_inv, mol%xyz(:, iat))
-         fract(:) = fract(:) - floor(fract(:))
-
-         ix = min(n_xyz(1), max(1, int(fract(1) * n_xyz(1)) + 1))
-         iy = min(n_xyz(2), max(1, int(fract(2) * n_xyz(2)) + 1))
-         iz = min(n_xyz(3), max(1, int(fract(3) * n_xyz(3)) + 1))
-
-         ic = ix + n_xyz(1)*(iy-1) + n_xyz(1)*n_xyz(2)*(iz-1)
-
-         !$omp atomic capture
-         nxt(iat) = head(ic)
-         head(ic) = iat
-         !$omp end atomic
-      end do
-      !$omp end parallel do
-   else if (present(cell_w)) then
-      min_xyz = minval(mol%xyz, dim=2) - buffer
-
-      !$omp parallel do default(none) &
-      !$omp private(iat, ix, iy, iz, ic) &
-      !$omp shared(head, nxt, n_xyz, cell_w, mol, min_xyz)
-      do iat = 1, mol%nat
-         ix = min(n_xyz(1), &
-            & max(1, int((mol%xyz(1, iat) - min_xyz(1))/cell_w(1)) + 1))
-         iy = min(n_xyz(2), &
-            & max(1, int((mol%xyz(2, iat) - min_xyz(2))/cell_w(2)) + 1))
-         iz = min(n_xyz(3), &
-            & max(1, int((mol%xyz(3, iat) - min_xyz(3))/cell_w(3)) + 1))
-
-         ic = ix + n_xyz(1)*(iy-1) + n_xyz(1)*n_xyz(2)*(iz-1)
-
-         !$omp atomic capture
-         nxt(iat) = head(ic)
-         head(ic) = iat
-         !$omp end atomic
-
-      end do
-      !$omp end parallel do
-   end if
-
-end subroutine get_linked_cell
 
 end module mctc_csrlist_type
