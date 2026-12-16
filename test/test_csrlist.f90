@@ -258,8 +258,8 @@ subroutine test_distance(error, mol, cutoff, trans, cmp)
    type(csr_list), allocatable :: list
 
    real(wp) :: vec(3)
-   integer :: iat, jat, itr
-   integer(i8) :: kat
+   integer :: iat, jat
+   integer(i8) :: kat, itr
 
    allocate(list)
    call new_csr_list(list, mol, error, cutoff=cutoff, trans=trans, complete=cmp)
@@ -269,19 +269,24 @@ subroutine test_distance(error, mol, cutoff, trans, cmp)
       do kat = list%inl(iat) + 1, list%inl(iat+1) - 1
          jat = list%nlat(kat)
          if (allocated(list%nltr)) then
-            itr = list%nltr(kat)
+            do itr = list%inltr(kat), list%inltr(kat+1) - 1
+               vec(:) = mol%xyz(:, iat) - mol%xyz(:, jat) - trans(:, list%nltr(itr))
+               if (sum(vec**2) >= cutoff**2) then
+                  call test_failed(error, &
+                     & "The image in the neighbor list is outside the cutoff radius.")
+                  return
+               end if
+            end do
          else
-            itr = 1
-         end if
-         vec(:) = mol%xyz(:, iat) - mol%xyz(:, jat) - trans(:, itr)
-         if (sum(vec**2) >= cutoff**2) then
-            call test_failed(error, &
-               & "The pair in the neighbor list is outside the cutoff radius.")
-            exit
+            vec(:) = mol%xyz(:, iat) - mol%xyz(:, jat)
+            if (sum(vec**2) >= cutoff**2) then
+               call test_failed(error, &
+                  & "The pair in the neighbor list is outside the cutoff radius.")
+               return
+            end if
          end if
       end do
    end do
-
 
 end subroutine test_distance
 
@@ -360,12 +365,13 @@ subroutine test_pbc_list_gen(error, mol, cutoff, trans, cmp)
    !> Whether a complete or a symmetrical reduced map should be generated
    logical, intent(in) :: cmp
 
-   type(csr_list), allocatable   :: list
+   type(csr_list), allocatable :: list
 
-   ! Reference Lists
+   ! Reference list with one entry for every image
    integer, allocatable :: ref_ptr(:), ref_list(:), ref_nltr(:)
-   integer :: iat, jat, tr
-   integer(i8) :: kat
+   integer, allocatable :: nimg(:)
+   integer :: iat, jat, ref
+   integer(i8) :: kat, itr
 
    allocate(list)
    call new_csr_list(list, mol, error, cutoff=cutoff, trans=trans, complete=cmp)
@@ -374,34 +380,49 @@ subroutine test_pbc_list_gen(error, mol, cutoff, trans, cmp)
    allocate(ref_ptr(mol%nat + 1))
    call gen_verlet(mol, trans, cutoff, ref_ptr, ref_list, ref_nltr, cmp)
 
-   if (any(list%inl /= ref_ptr)) then
-      call test_failed(error, "neighbor list pointer array does not match reference.")
-      write(*,*) "Generated pointer:", list%inl
-      write(*,*) "Reference pointer:", ref_ptr
+   if (size(list%inltr) /= size(list%nlat) + 1) then
+      call test_failed(error, "Translation offsets do not match the neighbor list.")
+      return
    end if
 
    do iat = 1, mol%nat
+      ! Number of reference images of every neighbor, the first entry of the
+      ! reference row is the atom itself and not an image
+      allocate(nimg(mol%nat), source=0)
+      do ref = ref_ptr(iat) + 1, ref_ptr(iat+1) - 1
+         nimg(ref_list(ref)) = nimg(ref_list(ref)) + 1
+      end do
+
+      ! Diagonal entry first, followed by every neighbor exactly once
+      call check(error, list%nlat(list%inl(iat)), iat)
+      if (allocated(error)) return
+      call check(error, int(list%inl(iat+1) - list%inl(iat)) - 1, &
+         & count(nimg > 0) - merge(1, 0, nimg(iat) > 0))
+      if (allocated(error)) return
+
       do kat = list%inl(iat), list%inl(iat+1) - 1
          jat = list%nlat(kat)
-         tr = list%nltr(kat)
-         if (.not. any(jat == ref_list(ref_ptr(iat):ref_ptr(iat+1)-1))) then
-            call test_failed(error, "neighbor list array does not match reference.")
-            print"(20a)", "Generated list:"
-            print"(10i6)", list%nlat
-            print"(20a)", "Reference list:"
-            print"(10i6)", ref_list
-            exit
+         if (any(jat == list%nlat(kat+1:list%inl(iat+1)-1))) then
+            call test_failed(error, "Neighbor is stored more than once.")
+            return
          end if
-         if (.not. any(tr == ref_nltr(ref_ptr(iat):ref_ptr(iat+1)-1))) then
-            call test_failed(error, &
-               & "neighbor list translations array does not match reference.")
-            print"(20a)", "Generated translations:"
-            print"(10i6)", list%nltr
-            print"(20a)", "Reference translations:"
-            print"(10i6)", ref_nltr
-            exit
-         end if
+
+         ! All images of the pair, each of them once
+         call check(error, int(list%inltr(kat+1) - list%inltr(kat)), nimg(jat))
+         if (allocated(error)) return
+         do itr = list%inltr(kat), list%inltr(kat+1) - 1
+            if (any(list%nltr(itr) == list%nltr(itr+1:list%inltr(kat+1)-1))) then
+               call test_failed(error, "Translation is stored more than once.")
+               return
+            end if
+            if (.not. any(ref_list(ref_ptr(iat)+1:ref_ptr(iat+1)-1) == jat .and. &
+               & ref_nltr(ref_ptr(iat)+1:ref_ptr(iat+1)-1) == list%nltr(itr))) then
+               call test_failed(error, "Translation does not match the reference.")
+               return
+            end if
+         end do
       end do
+      deallocate(nimg)
    end do
 
 end subroutine test_pbc_list_gen
@@ -1358,11 +1379,14 @@ subroutine test_empty_structure(error)
    mol%nat = 0
    call new_csr_list(list, mol, error, cutoff=5.0_wp)
    if (allocated(error)) return
-   if (.not.allocated(list%nlat) .or. .not.allocated(list%nltr)) then
+   if (.not.allocated(list%nlat) .or. .not.allocated(list%nltr) &
+      & .or. .not.allocated(list%inltr)) then
       call test_failed(error, "Index arrays of an empty structure are not allocated")
       return
    end if
    call check(error, size(list%nlat) + size(list%nltr), 0)
+   if (allocated(error)) return
+   call check(error, size(list%inltr), 1)
 
 end subroutine test_empty_structure
 

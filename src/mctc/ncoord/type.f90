@@ -302,8 +302,8 @@ contains
       !> CSR list for neighbourlist-based CN evaluation
       type(csr_list), intent(in) :: list
 
-      integer :: iat, jat, izp, jzp, itr, itrst, itrfin
-      integer(i8) :: kat
+      integer :: iat, jat, izp, jzp, itr
+      integer(i8) :: kat, img, imgst, imgfin
       real(wp) :: r2, r1, rij(3), countf, cutoff2, den
       logical :: trlist, half
       real(wp), allocatable :: lattr(:, :)
@@ -324,7 +324,7 @@ contains
 
       !$omp parallel default(none) &
       !$omp shared(self, mol, list, lattr, cutoff2, cn, trlist, half) &
-      !$omp private(jat, kat, itr, itrst, itrfin, izp, jzp, r2, rij, r1, den) &
+      !$omp private(jat, kat, itr, img, imgst, imgfin, izp, jzp, r2, rij, r1, den) &
       !$omp private(countf, cn_local)
       allocate(cn_local, source=cn)
       !$omp do schedule(runtime)
@@ -335,14 +335,17 @@ contains
             jzp = mol%id(jat)
             den = self%get_en_factor(izp, jzp)
 
-            itrst = 1
-            itrfin = size(lattr, dim=2)
             if (trlist) then
-               itrst = list%nltr(kat)
-               itrfin = itrst
+               imgst = list%inltr(kat)
+               imgfin = list%inltr(kat + 1) - 1
+            else
+               imgst = 1
+               imgfin = size(lattr, dim=2)
             end if
 
-            do itr = itrst, itrfin
+            do img = imgst, imgfin
+               itr = int(img)
+               if (trlist) itr = list%nltr(img)
                rij = mol%xyz(:, iat) - (mol%xyz(:, jat) + lattr(:, itr))
                r2 = sum(rij**2)
                if (r2 > cutoff2 .or. r2 < 1.0e-12_wp) cycle
@@ -481,8 +484,8 @@ contains
       !> CSR list for neighbourlist-based CN evaluation
       type(csr_list), intent(in) :: list
 
-      integer :: iat, jat, izp, jzp, itr, itrst, itrfin
-      integer(i8) :: kat
+      integer :: iat, jat, izp, jzp, itr
+      integer(i8) :: kat, img, imgst, imgfin
       real(wp) :: r2, r1, rij(3), countf, countd(3), sigma(3, 3), cutoff2, den
       logical :: trlist, half
       real(wp), allocatable :: lattr(:, :)
@@ -496,7 +499,7 @@ contains
       half = .not. list%complete
       trlist = allocated(list%nltr)
 
-      ! Periodic lists store every image as its own entry, indexing the list translations
+      ! Periodic lists store the images of each pair, indexing the list translations
       if (trlist) then
          lattr = list%trans
       else
@@ -506,7 +509,7 @@ contains
       !$omp parallel default(none) &
       !$omp shared(self, mol, list, lattr, cutoff2, cn, dcndrlist, dcndL) &
       !$omp shared(trlist, half) &
-      !$omp private(iat, jat, kat, itr, itrst, itrfin, izp, jzp, r2, rij, r1) &
+      !$omp private(iat, jat, kat, itr, img, imgst, imgfin, izp, jzp, r2, rij, r1) &
       !$omp private(den, countf, countd, sigma) &
       !$omp private(cn_local, dcndrdiag_local, dcndL_local)
       allocate(cn_local, source=cn)
@@ -521,14 +524,17 @@ contains
             jzp = mol%id(jat)
             den = self%get_en_factor(izp, jzp)
 
-            itrst = 1
-            itrfin = size(lattr, dim=2)
             if (trlist) then
-               itrst = list%nltr(kat)
-               itrfin = itrst
+               imgst = list%inltr(kat)
+               imgfin = list%inltr(kat + 1) - 1
+            else
+               imgst = 1
+               imgfin = size(lattr, dim=2)
             end if
 
-            do itr = itrst, itrfin
+            do img = imgst, imgfin
+               itr = int(img)
+               if (trlist) itr = list%nltr(img)
                rij = mol%xyz(:, iat) - (mol%xyz(:, jat) + lattr(:, itr))
                r2 = sum(rij**2)
                if (r2 > cutoff2 .or. r2 < 1.0e-12_wp) cycle
@@ -687,8 +693,8 @@ contains
       !> CSR list for neighbourlist-based CN evaluation
       type(csr_list), intent(in) :: list
 
-      integer :: iat, jat, izp, jzp, itr, itrst, itrfin
-      integer(i8) :: kat
+      integer :: iat, jat, izp, jzp, itr
+      integer(i8) :: kat, img, imgst, imgfin
       logical :: trlist, half
       real(wp) :: r2, r1, rij(3), countd(3), ds(3, 3), cutoff2, den
       real(wp) :: idamp, jdamp, dEdcnij, dEdcns
@@ -716,7 +722,7 @@ contains
       !$omp parallel default(none) &
       !$omp shared(self, mol, list, lattr, cutoff2, dEdcn, gradient, sigma, cn) &
       !$omp shared(trlist, half) &
-      !$omp private(iat, jat, kat, itr, itrst, itrfin, izp, jzp, r2, rij, r1) &
+      !$omp private(iat, jat, kat, itr, img, imgst, imgfin, izp, jzp, r2, rij, r1) &
       !$omp private(countd, ds, den, gradient_local, sigma_local, idamp, jdamp) &
       !$omp private(dEdcnij, dEdcns)
       allocate(gradient_local(size(gradient, 1), size(gradient, 2)), source=0.0_wp)
@@ -745,14 +751,17 @@ contains
                dEdcns = dEdcn(iat) * idamp
             end if
 
-            itrst = 1
-            itrfin = size(lattr, dim=2)
             if (trlist) then
-               itrst = list%nltr(kat)
-               itrfin = itrst
+               imgst = list%inltr(kat)
+               imgfin = list%inltr(kat + 1) - 1
+            else
+               imgst = 1
+               imgfin = size(lattr, dim=2)
             end if
 
-            do itr = itrst, itrfin
+            do img = imgst, imgfin
+               itr = int(img)
+               if (trlist) itr = list%nltr(img)
                rij = mol%xyz(:, iat) - (mol%xyz(:, jat) + lattr(:, itr))
                r2 = sum(rij**2)
                if (r2 > cutoff2 .or. r2 < 1.0e-12_wp) cycle
@@ -927,8 +936,8 @@ contains
       !> CSR list for neighbourlist-based CN evaluation
       type(csr_list), intent(in) :: list
 
-      integer :: iat, jat, izp, jzp, itr, itrst, itrfin
-      integer(i8) :: kat
+      integer :: iat, jat, izp, jzp, itr
+      integer(i8) :: kat, img, imgst, imgfin
       integer :: ic, jc, ii, jj
       logical :: trlist, half
       real(wp) :: r2, r1, rij(3), cutoff2, den, dEdcnij
@@ -948,7 +957,7 @@ contains
             & dcndL(3, 3, mol%nat), dcndrlist(3, size(list%nlat)))
          call ncoord_d_list(self, mol, trans, cn, dcndrlist, dcndL, list)
 
-         ! Sum all images of each atom before forming the CN gradient outer product.
+         ! Expand the list derivatives to form the CN gradient outer product.
          dcndr(:, :, :) = 0.0_wp
          do iat = 1, mol%nat
             do kat = list%inl(iat), list%inl(iat + 1) - 1
@@ -972,7 +981,7 @@ contains
 
       !$omp parallel default(none) &
       !$omp shared(self, mol, lattr, cn, cutoff2, dEdcn, hessian, list, trlist, half) &
-      !$omp private(iat, jat, kat, izp, jzp, itr, itrst, itrfin, ic, jc, ii, jj, &
+      !$omp private(iat, jat, kat, izp, jzp, itr, img, imgst, imgfin, ic, jc, ii, jj, &
       !$omp& r2, r1, rij, den, dEdcnij, countd, countd2, box, pair_box, &
       !$omp& diagonal_local, idamp, jdamp)
       allocate(diagonal_local(3, 3, mol%nat), source=0.0_wp)
@@ -996,15 +1005,18 @@ contains
 
             dEdcnij = dEdcn(iat)*idamp + dEdcn(jat)*self%directed_factor*jdamp
 
-            itrst = 1
-            itrfin = size(lattr, dim=2)
             if (trlist) then
-               itrst = list%nltr(kat)
-               itrfin = itrst
+               imgst = list%inltr(kat)
+               imgfin = list%inltr(kat + 1) - 1
+            else
+               imgst = 1
+               imgfin = size(lattr, dim=2)
             end if
 
             pair_box(:, :) = 0.0_wp
-            do itr = itrst, itrfin
+            do img = imgst, imgfin
+               itr = int(img)
+               if (trlist) itr = list%nltr(img)
                rij = mol%xyz(:, iat) - (mol%xyz(:, jat) + lattr(:, itr))
                r2 = sum(rij**2)
                if (r2 > cutoff2 .or. r2 < 1.0e-12_wp) cycle
