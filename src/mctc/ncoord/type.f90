@@ -810,7 +810,7 @@ contains
       !> Cartesian Hessian in flattened (3*nat, 3*nat) representation
       real(wp), intent(inout) :: hessian(:, :)
 
-      integer :: ipair, npair, iat, jat, izp, jzp, itr
+      integer :: iat, jat, izp, jzp, itr
       integer :: ic, jc, ii, jj
       real(wp) :: r2, r1, rij(3), cutoff2, den, dEdcnij
       real(wp) :: countd, countd2, box(3, 3), pair_box(3, 3)
@@ -824,7 +824,6 @@ contains
       real(wp), allocatable :: diagonal_local(:, :, :)
 
       cutoff2 = self%cutoff**2
-      npair = mol%nat*(mol%nat - 1)/2
 
       if (self%cut > 0.0_wp) then
          allocate(cn(mol%nat), dcndr(3, mol%nat, mol%nat), dcndL(3, 3, mol%nat))
@@ -834,63 +833,63 @@ contains
       end if
 
       !$omp parallel default(none) &
-      !$omp shared(self, mol, trans, cn, cutoff2, dEdcn, hessian, npair) &
-      !$omp private(ipair, iat, jat, izp, jzp, itr, ic, jc, ii, jj, r2, r1, rij, &
+      !$omp shared(self, mol, trans, cn, cutoff2, dEdcn, hessian) &
+      !$omp private(iat, jat, izp, jzp, itr, ic, jc, ii, jj, r2, r1, rij, &
       !$omp& den, dEdcnij, countd, countd2, box, pair_box, diagonal_local, &
       !$omp& idamp, jdamp)
       allocate(diagonal_local(3, 3, mol%nat), source=0.0_wp)
 
+      ! Each thread owns the unordered pairs of its rows, the rows grow with
+      ! the atom index and require a dynamic or guided runtime schedule
       !$omp do schedule(runtime)
-      do ipair = 1, npair
-         iat = int(0.5_wp*(1.0_wp + sqrt(8.0_wp*real(ipair, wp) + 1.0_wp)))
-         if (iat*(iat - 1)/2 < ipair) iat = iat + 1
-         jat = ipair - (iat - 1)*(iat - 2)/2
-
+      do iat = 2, mol%nat
          izp = mol%id(iat)
-         jzp = mol%id(jat)
-         den = self%get_en_factor(izp, jzp)
 
-         ! Pre-calculate damping for the atoms i and j
+         ! Pre-calculate damping for the atom i
          idamp = 1.0_wp
-         jdamp = 1.0_wp
-         if (self%cut > 0.0_wp) then
-            idamp = dlog_cn_cut(cn(iat), self%cut)
-            jdamp = dlog_cn_cut(cn(jat), self%cut)
-         end if
+         if (self%cut > 0.0_wp) idamp = dlog_cn_cut(cn(iat), self%cut)
 
-         ! Combined chain-rule factor for the pair contribution
-         dEdcnij = dEdcn(iat)*idamp + dEdcn(jat)*self%directed_factor*jdamp
+         do jat = 1, iat - 1
+            jzp = mol%id(jat)
+            den = self%get_en_factor(izp, jzp)
 
-         pair_box(:, :) = 0.0_wp
-         do itr = 1, size(trans, dim=2)
-            rij = mol%xyz(:, iat) - (mol%xyz(:, jat) + trans(:, itr))
-            r2 = sum(rij**2)
-            if (r2 > cutoff2 .or. r2 < 1.0e-12_wp) cycle
-            r1 = sqrt(r2)
+            jdamp = 1.0_wp
+            if (self%cut > 0.0_wp) jdamp = dlog_cn_cut(cn(jat), self%cut)
 
-            countd = den*self%ncoord_dcount(izp, jzp, r1)
-            countd2 = den*self%ncoord_d2count(izp, jzp, r1)
+            ! Combined chain-rule factor for the pair contribution
+            dEdcnij = dEdcn(iat)*idamp + dEdcn(jat)*self%directed_factor*jdamp
+
+            pair_box(:, :) = 0.0_wp
+            do itr = 1, size(trans, dim=2)
+               rij = mol%xyz(:, iat) - (mol%xyz(:, jat) + trans(:, itr))
+               r2 = sum(rij**2)
+               if (r2 > cutoff2 .or. r2 < 1.0e-12_wp) cycle
+               r1 = sqrt(r2)
+
+               countd = den*self%ncoord_dcount(izp, jzp, r1)
+               countd2 = den*self%ncoord_d2count(izp, jzp, r1)
+
+               do ic = 1, 3
+                  do jc = 1, 3
+                     box(ic, jc) = dEdcnij * ( &
+                        & countd2*rij(ic)*rij(jc)/r2 &
+                        & - countd*rij(ic)*rij(jc)/(r2*r1))
+                  end do
+                  box(ic, ic) = box(ic, ic) + dEdcnij*countd/r1
+               end do
+               pair_box(:, :) = pair_box(:, :) + box(:, :)
+            end do
+
+            diagonal_local(:, :, iat) = diagonal_local(:, :, iat) + pair_box(:, :)
+            diagonal_local(:, :, jat) = diagonal_local(:, :, jat) + pair_box(:, :)
 
             do ic = 1, 3
+               ii = 3*(iat - 1) + ic
                do jc = 1, 3
-                  box(ic, jc) = dEdcnij * ( &
-                     & countd2*rij(ic)*rij(jc)/r2 &
-                     & - countd*rij(ic)*rij(jc)/(r2*r1))
+                  jj = 3*(jat - 1) + jc
+                  hessian(ii, jj) = hessian(ii, jj) - pair_box(ic, jc)
+                  hessian(jj, ii) = hessian(jj, ii) - pair_box(jc, ic)
                end do
-               box(ic, ic) = box(ic, ic) + dEdcnij*countd/r1
-            end do
-            pair_box(:, :) = pair_box(:, :) + box(:, :)
-         end do
-
-         diagonal_local(:, :, iat) = diagonal_local(:, :, iat) + pair_box(:, :)
-         diagonal_local(:, :, jat) = diagonal_local(:, :, jat) + pair_box(:, :)
-
-         do ic = 1, 3
-            ii = 3*(iat - 1) + ic
-            do jc = 1, 3
-               jj = 3*(jat - 1) + jc
-               hessian(ii, jj) = hessian(ii, jj) - pair_box(ic, jc)
-               hessian(jj, ii) = hessian(jj, ii) - pair_box(jc, ic)
             end do
          end do
       end do
