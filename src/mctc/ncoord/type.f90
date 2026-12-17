@@ -17,7 +17,7 @@ module mctc_ncoord_type
    use, intrinsic :: iso_fortran_env, only : error_unit
    use mctc_csrlist, only : csr_list
    use mctc_cutoff, only : get_lattice_points
-   use mctc_env, only : error_type, wp, i8
+   use mctc_env, only : error_type, fatal_error, wp, i8
    use mctc_io, only : structure_type
    use mctc_io_math, only : outerprod
 
@@ -912,10 +912,13 @@ contains
 
    end subroutine add_coordination_number_hessian
 
-   !> Add dE/dCN contracted with the Cartesian Hessian of the
-   !> coordination numbers using the CSR-based neighbour list,
-   !> including the smooth CN cutoff if enabled.
-   subroutine add_coordination_number_hessian_list(self, mol, trans, dEdcn, hessian, list)
+   !> Add dE/dCN contracted with the Cartesian Hessian of the coordination
+   !> numbers to 3x3 blocks on the pattern of a CSR neighbour list.
+   !> The entry of atom j >= i in the row of atom i holds the block (j, i) and
+   !> the diagonal entry of each row the block (i, i). Complete and upper
+   !> triangular lists are supported, the cap of the coordination numbers is not.
+   subroutine add_coordination_number_hessian_list(self, mol, trans, dEdcn, &
+      & list, hesslist, elst, error)
 
       !> Coordination number container
       class(ncoord_type), intent(in) :: self
@@ -923,86 +926,89 @@ contains
       !> Molecular structure data
       type(structure_type), intent(in) :: mol
 
-      !> Lattice points
+      !> Lattice points, used if the list stores no images
       real(wp), intent(in) :: trans(:, :)
 
       !> Derivative of expression with respect to the coordination number
       real(wp), intent(in) :: dEdcn(:)
 
-      !> Cartesian Hessian in flattened (3*nat, 3*nat) representation
-      real(wp), intent(inout) :: hessian(:, :)
-
-      !> CSR list for neighbourlist-based CN evaluation
+      !> CSR neighbour list defining the pattern of the blocks
       type(csr_list), intent(in) :: list
 
-      integer :: iat, jat, izp, jzp, itr
+      !> Cartesian Hessian blocks (3, 3, :) on the entries of the list
+      real(wp), intent(inout) :: hesslist(:, :, :)
+
+      !> Second derivative w.r.t. strain x -> (1 + eps) x, element (a, b, c, d)
+      !> is eps_ab, eps_cd
+      real(wp), intent(inout) :: elst(:, :, :, :)
+
+      !> Error handling, execution stops on an error if absent
+      type(error_type), allocatable, intent(out), optional :: error
+
+      integer :: iat, jat, izp, jzp, itr, ic, jc, ia, ib
       integer(i8) :: kat, img, imgst, imgfin
-      integer :: ic, jc, ii, jj
-      logical :: trlist, half
+      logical :: trlist, self_image
       real(wp) :: r2, r1, rij(3), cutoff2, den, dEdcnij
       real(wp) :: countd, countd2, box(3, 3), pair_box(3, 3)
-      real(wp) :: idamp, jdamp
-      real(wp), allocatable :: cn(:), lattr(:, :)
-      real(wp), allocatable :: dcndr(:, :, :), dcndL(:, :, :), dcndrlist(:, :)
+      real(wp) :: elst_local(3, 3, 3, 3)
+      real(wp), allocatable :: lattr(:, :), diagonal(:, :, :)
+      type(error_type), allocatable :: input_error
 
-      real(wp), allocatable :: diagonal_local(:, :, :)
+      ! The capped CN Hessian couples all atoms with a common neighbour, which
+      ! lie up to twice the cutoff apart and outside the pattern of the list
+      if (self%cut > 0.0_wp) then
+         call fatal_error(input_error, "The CN Hessian on a neighbour list "// &
+            & "does not support the cap of the coordination numbers")
+      else if (size(hesslist, 3, kind=i8) /= size(list%nlat, kind=i8)) then
+         call fatal_error(input_error, "The CN Hessian blocks do not match "// &
+            & "the entries of the neighbour list")
+      end if
+      if (allocated(input_error)) then
+         if (present(error)) then
+            call move_alloc(input_error, error)
+            return
+         end if
+         write(error_unit, "(a)") input_error%message
+         error stop
+      end if
 
       cutoff2 = self%cutoff**2
       trlist = allocated(list%nltr)
-      half = .not. list%complete
 
-      if (self%cut > 0.0_wp) then
-         allocate(cn(mol%nat), dcndr(3, mol%nat, mol%nat), &
-            & dcndL(3, 3, mol%nat), dcndrlist(3, size(list%nlat)))
-         call ncoord_d_list(self, mol, trans, cn, dcndrlist, dcndL, list)
-
-         ! Expand the list derivatives to form the CN gradient outer product.
-         dcndr(:, :, :) = 0.0_wp
-         do iat = 1, mol%nat
-            do kat = list%inl(iat), list%inl(iat + 1) - 1
-               jat = list%nlat(kat)
-               dcndr(:, iat, jat) = dcndr(:, iat, jat) + dcndrlist(:, kat)
-               if (half .and. iat /= jat) then
-                  dcndr(:, jat, iat) = dcndr(:, jat, iat) &
-                     & - self%directed_factor*dcndrlist(:, kat)
-               end if
-            end do
-         end do
-         call add_cn_cut_hessian(self%cut, cn, dcndr, dEdcn, hessian)
-         deallocate(dcndr, dcndL, dcndrlist)
-      end if
-
+      ! Periodic lists store the images of each pair, indexing the list translations
       if (trlist) then
          lattr = list%trans
       else
          lattr = trans
       end if
 
-      !$omp parallel default(none) &
-      !$omp shared(self, mol, lattr, cn, cutoff2, dEdcn, hessian, list, trlist, half) &
-      !$omp private(iat, jat, kat, izp, jzp, itr, img, imgst, imgfin, ic, jc, ii, jj, &
-      !$omp& r2, r1, rij, den, dEdcnij, countd, countd2, box, pair_box, &
-      !$omp& diagonal_local, idamp, jdamp)
-      allocate(diagonal_local(3, 3, mol%nat), source=0.0_wp)
+      allocate(diagonal(3, 3, mol%nat), source=0.0_wp)
+      elst_local(:, :, :, :) = 0.0_wp
 
-      !$omp do schedule(runtime)
+      ! Each thread owns the entries of its rows, every unordered pair is
+      ! evaluated once in the row of its atom of lower index
+      !$omp parallel do default(none) schedule(runtime) &
+      !$omp shared(self, mol, list, lattr, cutoff2, dEdcn, trlist, hesslist) &
+      !$omp private(iat, jat, kat, img, imgst, imgfin, izp, jzp, itr) &
+      !$omp private(ic, jc, ia, ib, r2, r1, rij, den, dEdcnij, countd) &
+      !$omp private(countd2, box, pair_box, self_image) &
+      !$omp reduction(+:diagonal, elst_local)
       do iat = 1, mol%nat
          izp = mol%id(iat)
-
-         idamp = 1.0_wp
-         if (self%cut > 0.0_wp) idamp = dlog_cn_cut(cn(iat), self%cut)
-
-         do kat = list%inl(iat) + 1, list%inl(iat + 1) - 1
+         do kat = list%inl(iat), list%inl(iat + 1) - 1
             jat = list%nlat(kat)
-            ! Self-images move rigidly with the atom, no Cartesian Hessian.
-            if (iat == jat) cycle
+            if (jat < iat) cycle
+
+            ! Self-images move rigidly with the atom, only the strain Hessian
+            ! depends on them
+            self_image = jat == iat
             jzp = mol%id(jat)
             den = self%get_en_factor(izp, jzp)
-
-            jdamp = 1.0_wp
-            if (self%cut > 0.0_wp) jdamp = dlog_cn_cut(cn(jat), self%cut)
-
-            dEdcnij = dEdcn(iat)*idamp + dEdcn(jat)*self%directed_factor*jdamp
+            if (self_image) then
+               dEdcnij = dEdcn(iat)
+            else
+               dEdcnij = dEdcn(iat) + dEdcn(jat)*self%directed_factor
+            end if
 
             if (trlist) then
                imgst = list%inltr(kat)
@@ -1033,38 +1039,37 @@ contains
                   box(ic, ic) = box(ic, ic) + dEdcnij*countd/r1
                end do
                pair_box(:, :) = pair_box(:, :) + box(:, :)
-            end do
 
-            diagonal_local(:, :, iat) = diagonal_local(:, :, iat) + pair_box(:, :)
-            if (half) then
-               diagonal_local(:, :, jat) = diagonal_local(:, :, jat) + pair_box(:, :)
-            end if
-
-            do ic = 1, 3
-               ii = 3*(iat - 1) + ic
+               ! The pair vector is linear in the strain, f_a r_b has two
+               ! strain dependent factors
                do jc = 1, 3
-                  jj = 3*(jat - 1) + jc
-                  hessian(jj, ii) = hessian(jj, ii) - pair_box(jc, ic)
-                  if (half) hessian(ii, jj) = hessian(ii, jj) - pair_box(ic, jc)
+                  do ic = 1, 3
+                     do ib = 1, 3
+                        do ia = 1, 3
+                           elst_local(ia, ib, ic, jc) = elst_local(ia, ib, ic, jc) &
+                              & + box(ia, ic)*rij(ib)*rij(jc)
+                        end do
+                     end do
+                     elst_local(:, ic, ic, jc) = elst_local(:, ic, ic, jc) &
+                        & + dEdcnij*countd*rij(:)*rij(jc)/r1
+                  end do
                end do
             end do
-         end do
-      end do
-      !$omp end do nowait
+            if (self_image) cycle
 
-      !$omp critical (add_coordination_number_hessian_list_)
-      do iat = 1, mol%nat
-         do ic = 1, 3
-            ii = 3*(iat - 1) + ic
-            do jc = 1, 3
-               jj = 3*(iat - 1) + jc
-               hessian(ii, jj) = hessian(ii, jj) + diagonal_local(ic, jc, iat)
-            end do
+            diagonal(:, :, iat) = diagonal(:, :, iat) + pair_box(:, :)
+            diagonal(:, :, jat) = diagonal(:, :, jat) + pair_box(:, :)
+            hesslist(:, :, kat) = hesslist(:, :, kat) - pair_box(:, :)
          end do
       end do
-      !$omp end critical (add_coordination_number_hessian_list_)
-      deallocate(diagonal_local)
-      !$omp end parallel
+      !$omp end parallel do
+
+      ! The diagonal entry is the first of each row
+      do iat = 1, mol%nat
+         kat = list%inl(iat)
+         hesslist(:, :, kat) = hesslist(:, :, kat) + diagonal(:, :, iat)
+      end do
+      elst(:, :, :, :) = elst + elst_local
 
    end subroutine add_coordination_number_hessian_list
 

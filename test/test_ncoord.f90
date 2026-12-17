@@ -124,6 +124,7 @@ contains
       & new_unittest("dcndr-list-nacl_erf_en", test_dcndr_list_nacl_erf_en), &
       & new_unittest("derivs-list-x05_erf-cut", test_derivs_list_x05_erf_cut), &
       & new_unittest("hessian-list-feo2_dexp", test_hessian_list_feo2_dexp), &
+      & new_unittest("hessian-list-x04_exp-cut", test_hessian_list_x04_exp_cut), &
       & new_unittest("cn_unknown", test_cn_unknown, should_fail=.true.), &
       & new_unittest("cn_count_string_to_id", test_cn_count_string_to_id), &
       & new_unittest("cn_count_id_to_string", test_cn_count_id_to_string), &
@@ -478,7 +479,8 @@ contains
 
    end subroutine test_derivs_list_gen
 
-   !> Compare the list based CN Hessian against the dense evaluation
+   !> Compare the CN Hessian blocks on upper triangular and complete lists
+   !> against the dense Hessian and the numerical strain derivative
    subroutine test_hessian_list_gen(error, mol, ncoord)
 
       !> Error handling
@@ -490,12 +492,20 @@ contains
       !> Coordination number type
       class(ncoord_type), intent(in) :: ncoord
 
-      integer :: iat
+      integer :: iat, ic, id, ii, jj, ilist
+      integer(i8) :: kat
+      logical :: complete
       type(csr_list) :: list
+      type(structure_type) :: displaced
+      real(wp) :: eps(3, 3), sigma_r(3, 3), sigma_l(3, 3), lower
+      real(wp) :: elstl(3, 3, 3, 3), numelst(3, 3, 3, 3)
       real(wp), allocatable :: dEdcn(:), hessian(:, :), hessl(:, :), lattr(:, :)
+      real(wp), allocatable :: gradient(:, :), hesslist(:, :, :)
+      real(wp), parameter :: step = 1.0e-5_wp
+      real(wp), parameter :: hthr = 100.0_wp*thr2
 
       allocate(dEdcn(mol%nat), hessian(3*mol%nat, 3*mol%nat), &
-         & hessl(3*mol%nat, 3*mol%nat))
+         & hessl(3*mol%nat, 3*mol%nat), gradient(3, mol%nat))
       do iat = 1, mol%nat
          dEdcn(iat) = 0.125_wp*real(iat, wp) - 0.375_wp
       end do
@@ -506,33 +516,90 @@ contains
       hessian(:, :) = 0.0_wp
       call ncoord%add_coordination_number_hessian(mol, lattr, dEdcn, hessian)
 
-      call new_csr_list(list, mol, error, cutoff=ncoord%cutoff, complete=.false.)
-      if (allocated(error)) return
+      ! Strain Hessian from the virial of deformed structures
+      displaced = mol
+      do id = 1, 3
+         do ic = 1, 3
+            eps(:, :) = 0.0_wp
+            do ii = 1, 3
+               eps(ii, ii) = 1.0_wp
+            end do
+            eps(ic, id) = eps(ic, id) + step
+            displaced%xyz(:, :) = matmul(eps, mol%xyz)
+            if (any(mol%periodic)) displaced%lattice(:, :) = matmul(eps, mol%lattice)
+            gradient(:, :) = 0.0_wp
+            sigma_r(:, :) = 0.0_wp
+            call ncoord%add_coordination_number_derivs(displaced, matmul(eps, lattr), &
+               & dEdcn, gradient, sigma_r)
 
-      hessl(:, :) = 0.0_wp
-      call ncoord%add_coordination_number_hessian_list(mol, lattr, dEdcn, &
-         & hessl, list)
+            eps(ic, id) = eps(ic, id) - 2.0_wp*step
+            displaced%xyz(:, :) = matmul(eps, mol%xyz)
+            if (any(mol%periodic)) displaced%lattice(:, :) = matmul(eps, mol%lattice)
+            gradient(:, :) = 0.0_wp
+            sigma_l(:, :) = 0.0_wp
+            call ncoord%add_coordination_number_derivs(displaced, matmul(eps, lattr), &
+               & dEdcn, gradient, sigma_l)
+            numelst(:, :, ic, id) = 0.5_wp*(sigma_r - sigma_l)/step
+         end do
+      end do
 
-      if (any(abs(hessl - hessian) > thr*max(1.0_wp, maxval(abs(hessian))))) then
-         call test_failed(error, "CN Hessian from the "// &
-            & "upper-triangular list does not match")
-         print "(a,es21.14)", "Max Hessian deviation: ", maxval(abs(hessl - hessian))
-         return
-      end if
+      do ilist = 1, 2
+         complete = ilist == 2
+         call new_csr_list(list, mol, error, cutoff=ncoord%cutoff, complete=complete)
+         if (allocated(error)) return
 
-      call new_csr_list(list, mol, error, cutoff=ncoord%cutoff, complete=.true.)
-      if (allocated(error)) return
+         ! The routine must add to, rather than overwrite, the caller's blocks
+         allocate(hesslist(3, 3, size(list%nlat)), source=0.125_wp)
+         elstl(:, :, :, :) = 0.125_wp
+         call ncoord%add_coordination_number_hessian_list(mol, lattr, dEdcn, list, &
+            & hesslist, elstl, error)
+         if (allocated(error)) return
 
-      hessl(:, :) = 0.0_wp
-      call ncoord%add_coordination_number_hessian_list(mol, lattr, dEdcn, &
-         & hessl, list)
+         hesslist(:, :, :) = hesslist - 0.125_wp
+         elstl(:, :, :, :) = elstl - 0.125_wp
 
-      if (any(abs(hessl - hessian) > thr*max(1.0_wp, maxval(abs(hessian))))) then
-         call test_failed(error, "CN Hessian from the "// &
-            & "complete list does not match")
-         print "(a,es21.14)", "Max Hessian deviation: ", maxval(abs(hessl - hessian))
-         return
-      end if
+         ! The entry of atom j >= i in the row of atom i holds the block (j, i)
+         hessl(:, :) = 0.0_wp
+         lower = 0.0_wp
+         do iat = 1, mol%nat
+            ii = 3*(iat - 1)
+            do kat = list%inl(iat), list%inl(iat + 1) - 1
+               if (list%nlat(kat) < iat) then
+                  lower = max(lower, maxval(abs(hesslist(:, :, kat))))
+                  cycle
+               end if
+               jj = 3*(list%nlat(kat) - 1)
+               hessl(jj+1:jj+3, ii+1:ii+3) = hessl(jj+1:jj+3, ii+1:ii+3) &
+                  & + hesslist(:, :, kat)
+               if (jj == ii) cycle
+               hessl(ii+1:ii+3, jj+1:jj+3) = hessl(ii+1:ii+3, jj+1:jj+3) &
+                  & + transpose(hesslist(:, :, kat))
+            end do
+         end do
+         deallocate(hesslist)
+
+         if (lower > 0.0_wp) then
+            call test_failed(error, "CN Hessian blocks were written to entries "// &
+               & "of the lower triangle")
+            return
+         end if
+
+         if (any(abs(hessl - hessian) > thr*max(1.0_wp, maxval(abs(hessian))))) then
+            call test_failed(error, "CN Hessian blocks from the list do not "// &
+               & "match the dense Hessian")
+            print "(a,l2,a,es21.14)", "Complete list:", complete, &
+               & ", max Hessian deviation: ", maxval(abs(hessl - hessian))
+            return
+         end if
+
+         if (maxval(abs(elstl - numelst)) > hthr) then
+            call test_failed(error, "CN strain Hessian from the list does not "// &
+               & "match the numerical derivative")
+            print "(a,l2,a,es21.14)", "Complete list:", complete, &
+               & ", max strain Hessian deviation: ", maxval(abs(elstl - numelst))
+            return
+         end if
+      end do
 
    end subroutine test_hessian_list_gen
 
@@ -636,7 +703,10 @@ contains
             call new_ncoord(ncoord, mol, counts(it), error, cutoff=cutoff, cut=cuts(icut))
             if (allocated(error)) return
             call test_numhessian(error, mol, ncoord)
-            if (.not. allocated(error)) call test_hessian_list_gen(error, mol, ncoord)
+            ! The CN Hessian on a list refuses the cap of the coordination numbers
+            if (.not. allocated(error) .and. ncoord%cut <= 0.0_wp) then
+               call test_hessian_list_gen(error, mol, ncoord)
+            end if
             if (allocated(error)) then
                error%message = get_cn_count_string(counts(it))//": "//error%message
                return
@@ -2595,6 +2665,41 @@ contains
       call test_hessian_list_gen(error, mol, ncoord)
 
    end subroutine test_hessian_list_feo2_dexp
+
+
+   subroutine test_hessian_list_x04_exp_cut(error)
+
+      !> Error handling
+      type(error_type), allocatable, intent(out) :: error
+
+      type(structure_type) :: mol
+      type(exp_ncoord_type) :: ncoord
+      type(csr_list) :: list
+      type(error_type), allocatable :: hess_error
+      real(wp) :: elst(3, 3, 3, 3)
+      real(wp), allocatable :: dEdcn(:), lattr(:, :), hesslist(:, :, :)
+
+      call get_structure(mol, "x04")
+      call new_exp_ncoord(ncoord, mol, cutoff=30.0_wp, cut=2.5_wp)
+
+      call get_lattice_points(mol%periodic, mol%lattice, ncoord%cutoff, lattr, error)
+      if (allocated(error)) return
+
+      call new_csr_list(list, mol, error, cutoff=ncoord%cutoff, complete=.true.)
+      if (allocated(error)) return
+
+      allocate(dEdcn(mol%nat), source=1.0_wp)
+      allocate(hesslist(3, 3, size(list%nlat)), source=0.0_wp)
+      elst(:, :, :, :) = 0.0_wp
+
+      ! The capped CN Hessian does not fit the pattern of the list
+      call ncoord%add_coordination_number_hessian_list(mol, lattr, dEdcn, list, &
+         & hesslist, elst, hess_error)
+      if (.not. allocated(hess_error)) then
+         call test_failed(error, "CN Hessian on a list accepted the CN cap")
+      end if
+
+   end subroutine test_hessian_list_x04_exp_cut
 
 
    subroutine test_cn_unknown(error)
