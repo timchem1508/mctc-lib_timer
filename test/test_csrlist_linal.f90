@@ -12,7 +12,7 @@
 ! See the License for the specific language governing permissions and
 ! limitations under the License.
 
-!> Unit tests for compressed sparse row neighbor lists
+!> Unit tests for compressed sparse row neighborlists
 module test_csrlist_linal
    use mctc_csrlist, only : csr_list, new_csr_list, spgemv_csr, &
       & spsymv_csr, spmm_csr, spmspv_csr

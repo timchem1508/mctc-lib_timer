@@ -132,7 +132,7 @@ contains
       class(ncoord_type), intent(in) :: self
       !> Molecular structure data
       type(structure_type), intent(in) :: mol
-      !> CSR list for neighbourlist-based CN evaluation
+      !> CSR list for neighborlist-based CN evaluation
       type(csr_list), intent(in), optional :: list
       !> Error function coordination number.
       real(wp), intent(out) :: cn(:)
@@ -163,7 +163,7 @@ contains
       class(ncoord_type), intent(in) :: self
       !> Molecular structure data
       type(structure_type), intent(in) :: mol
-      !> CSR list for neighbourlist-based CN evaluation
+      !> CSR list for neighborlist-based CN evaluation
       type(csr_list), intent(in), optional :: list
       !> Error function coordination number.
       real(wp), intent(out) :: cn(:)
@@ -289,7 +289,7 @@ contains
 
    end subroutine ncoord
 
-   !> Evaluates coordination numbers using a CSR neighbour list
+   !> Evaluates coordination numbers using a CSR neighborlist
    subroutine ncoord_list(self, mol, trans, cn, list)
       !> Coordination number container
       class(ncoord_type), intent(in) :: self
@@ -299,7 +299,7 @@ contains
       real(wp), intent(in) :: trans(:, :)
       !> Error function coordination number.
       real(wp), intent(out) :: cn(:)
-      !> CSR list for neighbourlist-based CN evaluation
+      !> CSR list for neighborlist-based CN evaluation
       type(csr_list), intent(in) :: list
 
       integer :: iat, jat, izp, jzp, itr
@@ -467,7 +467,7 @@ contains
 
    end subroutine ncoord_d
 
-   !> Evaluates coordination numbers and derivatives using a CSR neighbour list
+   !> Evaluates coordination numbers and derivatives using a CSR neighborlist
    subroutine ncoord_d_list(self, mol, trans, cn, dcndrlist, dcndL, list)
       !> Coordination number container
       class(ncoord_type), intent(in) :: self
@@ -481,7 +481,7 @@ contains
       real(wp), intent(out) :: dcndrlist(:, :)
       !> Derivative of the CN with respect to strain deformations.
       real(wp), intent(out) :: dcndL(:, :, :)
-      !> CSR list for neighbourlist-based CN evaluation
+      !> CSR list for neighborlist-based CN evaluation
       type(csr_list), intent(in) :: list
 
       integer :: iat, jat, izp, jzp, itr
@@ -668,7 +668,7 @@ contains
       !$omp end parallel
    end subroutine add_coordination_number_derivs
 
-   !> Adds coordination number derivatives using a CSR neighbour list
+   !> Adds coordination number derivatives using a CSR neighborlist
    subroutine add_coordination_number_derivs_list(self, mol, trans, dEdcn, gradient, &
       & sigma, list)
 
@@ -690,7 +690,7 @@ contains
       !> Derivative of the CN with respect to strain deformations
       real(wp), intent(inout) :: sigma(:, :)
 
-      !> CSR list for neighbourlist-based CN evaluation
+      !> CSR list for neighborlist-based CN evaluation
       type(csr_list), intent(in) :: list
 
       integer :: iat, jat, izp, jzp, itr
@@ -913,7 +913,7 @@ contains
    end subroutine add_coordination_number_hessian
 
    !> Add dE/dCN contracted with the Cartesian Hessian of the coordination
-   !> numbers to 3x3 blocks on the pattern of a CSR neighbour list.
+   !> numbers to 3x3 blocks on the pattern of a CSR neighborlist.
    !> The entry of atom j >= i in the row of atom i holds the block (j, i) and
    !> the diagonal entry of each row the block (i, i). Complete and upper
    !> triangular lists are supported, the cap of the coordination numbers is not.
@@ -932,7 +932,7 @@ contains
       !> Derivative of expression with respect to the coordination number
       real(wp), intent(in) :: dEdcn(:)
 
-      !> CSR neighbour list defining the pattern of the blocks
+      !> CSR neighborlist defining the pattern of the blocks
       type(csr_list), intent(in) :: list
 
       !> Cartesian Hessian blocks (3, 3, :) on the entries of the list
@@ -954,14 +954,14 @@ contains
       real(wp), allocatable :: lattr(:, :), diagonal(:, :, :)
       type(error_type), allocatable :: input_error
 
-      ! The capped CN Hessian couples all atoms with a common neighbour, which
+      ! The capped CN Hessian couples all atoms with a common neighbor, which
       ! lie up to twice the cutoff apart and outside the pattern of the list
       if (self%cut > 0.0_wp) then
-         call fatal_error(input_error, "The CN Hessian on a neighbour list "// &
+         call fatal_error(input_error, "The CN Hessian on a neighborlist "// &
             & "does not support the cap of the coordination numbers")
       else if (size(hesslist, 3, kind=i8) /= size(list%nlat, kind=i8)) then
          call fatal_error(input_error, "The CN Hessian blocks do not match "// &
-            & "the entries of the neighbour list")
+            & "the entries of the neighborlist")
       end if
       if (allocated(input_error)) then
          if (present(error)) then

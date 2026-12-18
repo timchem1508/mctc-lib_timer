@@ -65,7 +65,7 @@
 !>
 !> References:
 !>
-!> Verlet neighbor list:
+!> Verlet neighborlist:
 !>
 !> L. Verlet,
 !> *Phys. Rev.*, **1967**, 159, 98.
@@ -101,7 +101,7 @@ module mctc_csrlist_type
       !> Realspace cutoff for neighborlist generation
       real(wp), allocatable :: cutoff
 
-      !> Complete asymmetric neighbor list flag
+      !> Complete asymmetric neighborlist flag
       logical :: complete
 
       !> Offset index in the neighbor map
@@ -166,7 +166,7 @@ module mctc_csrlist_type
    !> Default non-periodic translation vector
    real(wp), parameter :: trans_def(3, 1) = 0.0_wp
 
-   !> Default incomplete neighbor-list mode
+   !> Default incomplete neighborlist mode
    logical, parameter :: complete_def = .false.
 
    !> Padding applied to non-periodic cell bounds
@@ -181,7 +181,7 @@ module mctc_csrlist_type
 
 contains
 
-!> Create a neighbor list for a geometry and cutoff
+!> Create a neighborlist for a geometry and cutoff
 subroutine new_csr_list(self, mol, error, wsc, cutoff, trans, complete)
 
    !> Instance of the neighborlist
@@ -218,13 +218,13 @@ subroutine new_csr_list(self, mol, error, wsc, cutoff, trans, complete)
       ! Generate the neighborlist and wsc type objects simultaneously
       call build_list(self, mol, error, wsc)
    else
-      ! Generate the CSR neighbor list for molecular or periodic systems
+      ! Generate the CSR neighborlist for molecular or periodic systems
       call build_list(self, mol, error)
    end if
 
 end subroutine new_csr_list
 
-!> Build the CSR neighbor list for a structure
+!> Build the CSR neighborlist for a structure
 subroutine build_list(self, mol, error, wsc)
 
    !> Instance of the neighborlist
@@ -568,7 +568,7 @@ subroutine neighbor_pass(self, grid, use_wsc, lstore, cnt, icnt, tridx, &
             ! Check that the number of neighbors matches the expected count
             if (nn /= cnt(iat) .or. nimgs /= icnt(iat)) then
                call fatal_error(error, "[Fatal] counting and filling pass of "// &
-                  & "the neighbor list disagree")
+                  & "the neighborlist disagree")
                exit
             end if
          else
@@ -576,7 +576,7 @@ subroutine neighbor_pass(self, grid, use_wsc, lstore, cnt, icnt, tridx, &
             icnt(iat) = nimgs
             ! Check that the neighbor counts are non-negative
             if (cnt(iat) < 0 .or. icnt(iat) < 0) then
-               call fatal_error(error, "[Fatal] neighbor list of a single atom "// &
+               call fatal_error(error, "[Fatal] neighborlist of a single atom "// &
                   & "exceeds the addressable range of the CSR index arrays")
                exit
             end if

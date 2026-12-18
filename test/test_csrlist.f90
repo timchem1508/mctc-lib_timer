@@ -12,7 +12,7 @@
 ! See the License for the specific language governing permissions and
 ! limitations under the License.
 
-!> Unit tests for compressed sparse row neighbor lists
+!> Unit tests for compressed sparse row neighborlists
 module test_csrlist
    use mctc_csrlist, only : csr_list, new_csr_list, compute_grid, &
       & get_linked_cell, grid_type
@@ -273,7 +273,7 @@ subroutine test_distance(error, mol, cutoff, trans, cmp)
                vec(:) = mol%xyz(:, iat) - mol%xyz(:, jat) - trans(:, list%nltr(itr))
                if (sum(vec**2) >= cutoff**2) then
                   call test_failed(error, &
-                     & "The image in the neighbor list is outside the cutoff radius.")
+                     & "The image in the neighborlist is outside the cutoff radius.")
                   return
                end if
             end do
@@ -281,7 +281,7 @@ subroutine test_distance(error, mol, cutoff, trans, cmp)
             vec(:) = mol%xyz(:, iat) - mol%xyz(:, jat)
             if (sum(vec**2) >= cutoff**2) then
                call test_failed(error, &
-                  & "The pair in the neighbor list is outside the cutoff radius.")
+                  & "The pair in the neighborlist is outside the cutoff radius.")
                return
             end if
          end if
@@ -321,7 +321,7 @@ subroutine test_mol_list_gen(error, mol, cutoff, trans, cmp)
    call gen_verlet(mol, trans, cutoff, ref_ptr, ref_list, ref_nltr, cmp)
 
    if (any(list%inl /= ref_ptr)) then
-      call test_failed(error, "neighbor list pointer array does not match reference.")
+      call test_failed(error, "neighborlist pointer array does not match reference.")
       print"(20a)", "Generated pointer:"
       print"(10i6)", list%inl
       print"(20a)", "Reference pointer:"
@@ -332,7 +332,7 @@ subroutine test_mol_list_gen(error, mol, cutoff, trans, cmp)
       do kat = list%inl(iat), list%inl(iat+1) - 1
          jat = list%nlat(kat)
          if (.not. any(jat == ref_list(ref_ptr(iat):ref_ptr(iat+1)-1))) then
-            call test_failed(error, "neighbor list array does not match reference.")
+            call test_failed(error, "neighborlist array does not match reference.")
             print"(20a)", "Generated list:"
             print"(10i6)", list%nlat
             print"(20a)", "Reference list:"
@@ -381,7 +381,7 @@ subroutine test_pbc_list_gen(error, mol, cutoff, trans, cmp)
    call gen_verlet(mol, trans, cutoff, ref_ptr, ref_list, ref_nltr, cmp)
 
    if (size(list%inltr) /= size(list%nlat) + 1) then
-      call test_failed(error, "Translation offsets do not match the neighbor list.")
+      call test_failed(error, "Translation offsets do not match the neighborlist.")
       return
    end if
 
@@ -441,7 +441,7 @@ subroutine test_wsc(error, mol, cutoff, cmp, ref_list, ref_nimg)
    !> Whether a complete or a symmetrical reduced map should be generated
    logical, intent(in) :: cmp
 
-   !> Reference neighbor list
+   !> Reference neighborlist
    integer, intent(in) :: ref_list(:)
 
    !> Reference array of the number of translation images
@@ -462,7 +462,7 @@ subroutine test_wsc(error, mol, cutoff, cmp, ref_list, ref_nimg)
          jat = list%nlat(kat)
          ntr = wsc%nimg_list(kat)
          if (.not. any(jat == ref_list(list%inl(iat): list%inl(iat+1) - 1))) then
-            call test_failed(error, "neighbor list array does not match reference.")
+            call test_failed(error, "neighborlist array does not match reference.")
             print"(20a)", "Generated list:"
             print"(10i6)", list%nlat
             print"(20a)", "Reference list:"
@@ -471,7 +471,7 @@ subroutine test_wsc(error, mol, cutoff, cmp, ref_list, ref_nimg)
          end if
          if (.not. ntr == ref_nimg(kat)) then
             call test_failed(error, &
-               & "neighbor list WSC translations number array does not match " // &
+               & "neighborlist WSC translations number array does not match " // &
                & "reference.")
             print"(20a)", "Generated translations:"
             print"(10i6)", wsc%nimg_list
@@ -485,7 +485,7 @@ subroutine test_wsc(error, mol, cutoff, cmp, ref_list, ref_nimg)
                & + wsc%trans(:, wsc%tridx_list(itr))
             if (sum(vec**2) >= cutoff**2) then
                call test_failed(error, &
-                  & "The pair in the neighbor list is outside the cutoff radius.")
+                  & "The pair in the neighborlist is outside the cutoff radius.")
                exit
             end if
          end do
@@ -1036,7 +1036,7 @@ subroutine test_nacl_wsc(error)
 
    type(structure_type) :: mol
    real(wp), parameter :: cutoff = 29.0_wp
-   ! Reference neighbor list
+   ! Reference neighborlist
    integer, parameter :: ref_list(3) = [1, 2, 2]
    ! Reference array of the number of translation images
    integer, parameter :: ref_nimg(3) = [12, 6, 12]
@@ -1053,7 +1053,7 @@ subroutine test_feo2_wsc(error)
    type(structure_type) :: mol
    real(wp), parameter :: cutoff = 29.0_wp
 
-   ! Reference neighbor list
+   ! Reference neighborlist
    integer, parameter :: ref_list(6) = [1, 3, 2, 2, 3, 3]
    ! Reference array of the number of translation images
    integer, parameter :: ref_nimg(6) = [6, 3, 3, 6, 3, 6]
