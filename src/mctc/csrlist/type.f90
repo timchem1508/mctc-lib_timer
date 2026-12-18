@@ -493,9 +493,8 @@ subroutine neighbor_pass(self, grid, use_wsc, lstore, cnt, icnt, tridx, &
                trfin = ntr
             end if
 
-            ! E. Examine the interatomic distances
-            ! A single translation gives at most one image of each atom, the
-            ! atom itself is excluded by its vanishing distance
+            ! E. Examine the interatomic distances, a single translation gives
+            ! at most one image of each atom
             if (.not. lnltr .or. itrl(shift) > 0) then
                xit = xi - trans(1, trst)
                yit = yi - trans(2, trst)
@@ -994,9 +993,8 @@ subroutine compute_grid(mol, cutoff, grid, det, lat_inv, cell_w, origin)
 
       if (present(lat_inv)) lat_inv = matinv_3x3(grid_basis)
 
-      ! Perpendicular height Hi along a_i is the volume over the area of the
-      ! opposite face (a2 x a3, a3 x a1, a1 x a2). Number of cells: must be at
-      ! least 1, and linked cell height >= cutoff
+      ! Height along a_i is the volume over the area of the opposite face,
+      ! at least one linked cell per direction with a height >= cutoff
       do i = 1, 3
          normal = crossprod(grid_basis(:, mod(i, 3) + 1), &
             & grid_basis(:, mod(i + 1, 3) + 1))

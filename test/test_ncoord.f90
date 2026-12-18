@@ -497,7 +497,7 @@ contains
       logical :: complete
       type(csr_list) :: list
       type(structure_type) :: displaced
-      real(wp) :: eps(3, 3), sigma_r(3, 3), sigma_l(3, 3), lower
+      real(wp) :: eps(3, 3), sigma_r(3, 3), sigma_l(3, 3)
       real(wp) :: elstl(3, 3, 3, 3), numelst(3, 3, 3, 3)
       real(wp), allocatable :: dEdcn(:), hessian(:, :), hessl(:, :), lattr(:, :)
       real(wp), allocatable :: gradient(:, :), hesslist(:, :, :)
@@ -558,31 +558,20 @@ contains
          hesslist(:, :, :) = hesslist - 0.125_wp
          elstl(:, :, :, :) = elstl - 0.125_wp
 
-         ! The entry of atom j >= i in the row of atom i holds the block (j, i)
+         ! Assemble the full matrix, the upper triangular list is mirrored
          hessl(:, :) = 0.0_wp
-         lower = 0.0_wp
          do iat = 1, mol%nat
             ii = 3*(iat - 1)
             do kat = list%inl(iat), list%inl(iat + 1) - 1
-               if (list%nlat(kat) < iat) then
-                  lower = max(lower, maxval(abs(hesslist(:, :, kat))))
-                  cycle
-               end if
                jj = 3*(list%nlat(kat) - 1)
                hessl(jj+1:jj+3, ii+1:ii+3) = hessl(jj+1:jj+3, ii+1:ii+3) &
                   & + hesslist(:, :, kat)
-               if (jj == ii) cycle
+               if (complete .or. jj == ii) cycle
                hessl(ii+1:ii+3, jj+1:jj+3) = hessl(ii+1:ii+3, jj+1:jj+3) &
                   & + transpose(hesslist(:, :, kat))
             end do
          end do
          deallocate(hesslist)
-
-         if (lower > 0.0_wp) then
-            call test_failed(error, "CN Hessian blocks were written to entries "// &
-               & "of the lower triangle")
-            return
-         end if
 
          if (any(abs(hessl - hessian) > thr*max(1.0_wp, maxval(abs(hessian))))) then
             call test_failed(error, "CN Hessian blocks from the list do not "// &

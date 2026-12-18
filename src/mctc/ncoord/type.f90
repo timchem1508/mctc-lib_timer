@@ -912,11 +912,7 @@ contains
 
    end subroutine add_coordination_number_hessian
 
-   !> Add dE/dCN contracted with the Cartesian Hessian of the coordination
-   !> numbers to 3x3 blocks on the pattern of a CSR neighborlist.
-   !> The entry of atom j >= i in the row of atom i holds the block (j, i) and
-   !> the diagonal entry of each row the block (i, i). Complete and upper
-   !> triangular lists are supported, the cap of the coordination numbers is not.
+   !> Add dE/dCN contracted with the Cartesian Hessian in compacr form
    subroutine add_coordination_number_hessian_list(self, mol, trans, dEdcn, &
       & list, hesslist, elst, error)
 
@@ -942,34 +938,29 @@ contains
       !> is eps_ab, eps_cd
       real(wp), intent(inout) :: elst(:, :, :, :)
 
-      !> Error handling, execution stops on an error if absent
-      type(error_type), allocatable, intent(out), optional :: error
+      !> Error handling
+      type(error_type), allocatable, intent(out) :: error
 
-      integer :: iat, jat, izp, jzp, itr, ic, jc, ia, ib
+      integer :: iat, jat, iat_lo, jat_hi, izp, jzp, itr, ic, jc, ia, ib
       integer(i8) :: kat, img, imgst, imgfin
-      logical :: trlist, self_image
+      logical :: trlist, self_image, lower
       real(wp) :: r2, r1, rij(3), cutoff2, den, dEdcnij
       real(wp) :: countd, countd2, box(3, 3), pair_box(3, 3)
       real(wp) :: elst_local(3, 3, 3, 3)
       real(wp), allocatable :: lattr(:, :), diagonal(:, :, :)
-      type(error_type), allocatable :: input_error
 
       ! The capped CN Hessian couples all atoms with a common neighbor, which
       ! lie up to twice the cutoff apart and outside the pattern of the list
       if (self%cut > 0.0_wp) then
-         call fatal_error(input_error, "The CN Hessian on a neighborlist "// &
+         call fatal_error(error, "The CN Hessian on a neighborlist "// &
             & "does not support the cap of the coordination numbers")
-      else if (size(hesslist, 3, kind=i8) /= size(list%nlat, kind=i8)) then
-         call fatal_error(input_error, "The CN Hessian blocks do not match "// &
-            & "the entries of the neighborlist")
+         return
       end if
-      if (allocated(input_error)) then
-         if (present(error)) then
-            call move_alloc(input_error, error)
-            return
-         end if
-         write(error_unit, "(a)") input_error%message
-         error stop
+
+      if (size(hesslist, 3, kind=i8) /= size(list%nlat, kind=i8)) then
+         call fatal_error(error, "The CN Hessian blocks do not match "// &
+            & "the entries of the neighborlist")
+         return
       end if
 
       cutoff2 = self%cutoff**2
@@ -985,29 +976,34 @@ contains
       allocate(diagonal(3, 3, mol%nat), source=0.0_wp)
       elst_local(:, :, :, :) = 0.0_wp
 
-      ! Each thread owns the entries of its rows, every unordered pair is
-      ! evaluated once in the row of its atom of lower index
+      ! Each thread owns the entries of its rows, the diagonal and strain blocks
+      ! take each pair from its upper entry only
       !$omp parallel do default(none) schedule(runtime) &
       !$omp shared(self, mol, list, lattr, cutoff2, dEdcn, trlist, hesslist) &
-      !$omp private(iat, jat, kat, img, imgst, imgfin, izp, jzp, itr) &
-      !$omp private(ic, jc, ia, ib, r2, r1, rij, den, dEdcnij, countd) &
-      !$omp private(countd2, box, pair_box, self_image) &
+      !$omp private(iat, jat, iat_lo, jat_hi, kat, img, imgst, imgfin, izp, jzp) &
+      !$omp private(itr, ic, jc, ia, ib, r2, r1, rij, den, dEdcnij, countd) &
+      !$omp private(countd2, box, pair_box, self_image, lower) &
       !$omp reduction(+:diagonal, elst_local)
       do iat = 1, mol%nat
-         izp = mol%id(iat)
          do kat = list%inl(iat), list%inl(iat + 1) - 1
             jat = list%nlat(kat)
-            if (jat < iat) cycle
 
             ! Self-images move rigidly with the atom, only the strain Hessian
             ! depends on them
             self_image = jat == iat
-            jzp = mol%id(jat)
+            lower = jat < iat
+
+            ! Evaluate the pair from its atom of lower index, the blocks do not
+            ! depend on the sign of the image vectors
+            iat_lo = min(iat, jat)
+            jat_hi = max(iat, jat)
+            izp = mol%id(iat_lo)
+            jzp = mol%id(jat_hi)
             den = self%get_en_factor(izp, jzp)
             if (self_image) then
                dEdcnij = dEdcn(iat)
             else
-               dEdcnij = dEdcn(iat) + dEdcn(jat)*self%directed_factor
+               dEdcnij = dEdcn(iat_lo) + dEdcn(jat_hi)*self%directed_factor
             end if
 
             if (trlist) then
@@ -1039,6 +1035,7 @@ contains
                   box(ic, ic) = box(ic, ic) + dEdcnij*countd/r1
                end do
                pair_box(:, :) = pair_box(:, :) + box(:, :)
+               if (lower) cycle
 
                ! The pair vector is linear in the strain, f_a r_b has two
                ! strain dependent factors
@@ -1057,9 +1054,11 @@ contains
             end do
             if (self_image) cycle
 
+            hesslist(:, :, kat) = hesslist(:, :, kat) - pair_box(:, :)
+            if (lower) cycle
+
             diagonal(:, :, iat) = diagonal(:, :, iat) + pair_box(:, :)
             diagonal(:, :, jat) = diagonal(:, :, jat) + pair_box(:, :)
-            hesslist(:, :, kat) = hesslist(:, :, kat) - pair_box(:, :)
          end do
       end do
       !$omp end parallel do
