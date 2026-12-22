@@ -18,7 +18,6 @@ set(
   "atomsort"
   "csrlist"
   "csrlist-linal"
-  "csrlist-screening"
   "cutoff"
   "data"
   "dotfiles"

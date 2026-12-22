@@ -16,7 +16,7 @@ The library supports reading and writing of molecular structures in more than tw
 - **Multi-format I/O**: Read and write structures in 12+ geometry formats
 - **Element data**: Access to atomic/covalent/vdW radii and Pauling electronegativities
 - **Coordination numbers**: Multiple counting functions (exponential, error function, electronegativity-weighted)
-- **Neighborlists**: Hybrid linked-cell + Verlet neighborlists in CSR format for molecules and 1D, 2D and 3D periodic systems, with sparse linear algebra on the same pattern. The linked-cell search is also available as a standalone routine (``get_linked_cell``)
+- **Neighborlists**: Hybrid linked-cell + Verlet neighborlists in CSR format for molecules and 1D, 2D and 3D periodic systems, with sparse linear algebra on the same pattern. The pairs entering the list are selected by an extensible screening criterion
 - **Helpful error messages**: Detailed error reporting with source location information
 - **Multiple build systems**: Support for meson, CMake, and fpm
 
@@ -455,19 +455,20 @@ The [``mctc_csrlist``](https://grimme-lab.github.io/mctc-lib/module/mctc_csrlist
 Every atom pair is stored once, also in periodic systems, so the list is the sparsity pattern of an ``nat x nat`` matrix.
 
 ```f90
-use mctc_csrlist, only : csr_list, new_csr_list
+use mctc_csrlist, only : csr_list, new_csr_list, distance_screening
 use mctc_env, only : wp, i8, error_type
 use mctc_io, only : structure_type
 implicit none
 type(structure_type) :: mol
 type(csr_list) :: list
+type(distance_screening) :: screen
 type(error_type), allocatable :: error
 integer :: iat, jat
 integer(i8) :: kat, img
 real(wp) :: rij(3)
 
 ! Cutoff in Bohr, the default is 29 Bohr
-call new_csr_list(list, mol, error, cutoff=20.0_wp, complete=.true.)
+call new_csr_list(list, screen, mol, error, cutoff=20.0_wp, complete=.true.)
 if (allocated(error)) then
    print '(a)', error%message
    error stop
@@ -495,6 +496,9 @@ Notes on the layout:
 
 - ``inl`` holds the row offsets into ``nlat``, and ``nlat`` the index of each neighbor.
   The diagonal entry ``nlat(inl(iat)) == iat`` is always present.
+- The screening decides which pairs and images enter the list. ``distance_screening`` keeps everything within the cutoff;
+  extend ``screening_type`` and implement ``check_pair`` to apply another criterion.
+  The linked cells are built from the cutoff, so it must enclose all pairs accepted by the screening.
 - By default only the upper triangle (``jat > iat``) is stored; pass ``complete=.true.`` for the full matrix.
 - In periodic systems the images of each pair form a second-level CSR list:
   the translations of entry ``kat`` are ``list%trans(:, list%nltr(img))`` for ``img`` from ``inltr(kat)`` to ``inltr(kat+1)-1``.
@@ -504,6 +508,8 @@ Notes on the layout:
 - With the optional ``wsc`` argument, the nearest images of each pair are searched in the Wigner-Seitz cell instead and returned in ``wsc%itr_list``, ``wsc%nimg_list`` and ``wsc%tridx_list``; ``list%nltr`` is then not allocated.
 - A matrix stored in an array that runs parallel to ``nlat`` can be multiplied with ``spgemv_csr`` (complete list) or ``spsymv_csr`` (upper triangle).
   For periodic systems, sum all images of a pair into its single element first.
+- ``sort_neighborlist`` sorts each row in descending order of the neighbor index, with the atom itself first.
+  In a sorted complete list the upper triangle of row ``iat`` ends before ``find_lower_start(list, iat)``.
 - The coordination number routines accept the list through the ``list`` argument of ``get_cn``.
 
 

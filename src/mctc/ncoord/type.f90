@@ -15,7 +15,7 @@
 !> Declaration of base class for coordination number evaluations
 module mctc_ncoord_type
    use, intrinsic :: iso_fortran_env, only : error_unit
-   use mctc_csrlist, only : csr_list
+   use mctc_csrlist, only : csr_list, find_lower_start
    use mctc_cutoff, only : get_lattice_points
    use mctc_env, only : error_type, wp, i8
    use mctc_io, only : structure_type
@@ -305,7 +305,7 @@ contains
       integer :: iat, jat, izp, jzp, itr
       integer(i8) :: kat, img, imgst, imgfin
       real(wp) :: r2, r1, rij(3), countf, cutoff2, den
-      logical :: trlist, half
+      logical :: half
       real(wp), allocatable :: lattr(:, :)
 
       ! Thread-private array for reduction
@@ -313,17 +313,12 @@ contains
 
       cn(:) = 0.0_wp
       cutoff2 = self%cutoff**2
-      trlist = allocated(list%nltr)
       half = .not. list%complete
 
-      if (trlist) then
-         lattr = list%trans
-      else
-         lattr = trans
-      end if
+      lattr = get_list_translations(list, trans)
 
       !$omp parallel default(none) &
-      !$omp shared(self, mol, list, lattr, cutoff2, cn, trlist, half) &
+      !$omp shared(self, mol, list, lattr, cutoff2, cn, half) &
       !$omp private(jat, kat, itr, img, imgst, imgfin, izp, jzp, r2, rij, r1, den) &
       !$omp private(countf, cn_local)
       allocate(cn_local, source=cn)
@@ -335,20 +330,9 @@ contains
             jzp = mol%id(jat)
             den = self%get_en_factor(izp, jzp)
 
-            if (trlist) then
-               imgst = list%inltr(kat)
-               imgfin = list%inltr(kat + 1) - 1
-            else
-               imgst = 1
-               imgfin = size(lattr, dim=2)
-            end if
-
+            call get_image_range(list, kat, size(lattr, 2), imgst, imgfin)
             do img = imgst, imgfin
-               if (trlist) then
-                  itr = list%nltr(img)
-               else
-                  itr = int(img)
-               end if
+               itr = get_image_translation(list, img)
                rij = mol%xyz(:, iat) - (mol%xyz(:, jat) + lattr(:, itr))
                r2 = sum(rij**2)
                if (r2 > cutoff2 .or. r2 < 1.0e-12_wp) cycle
@@ -490,7 +474,7 @@ contains
       integer :: iat, jat, izp, jzp, itr
       integer(i8) :: kat, img, imgst, imgfin
       real(wp) :: r2, r1, rij(3), countf, countd(3), sigma(3, 3), cutoff2, den
-      logical :: trlist, half
+      logical :: half
       real(wp), allocatable :: lattr(:, :)
 
       real(wp), allocatable :: cn_local(:)
@@ -500,18 +484,12 @@ contains
       dcndL(:, :, :) = 0.0_wp
       cutoff2 = self%cutoff**2
       half = .not. list%complete
-      trlist = allocated(list%nltr)
 
-      ! Periodic lists store the images of each pair, indexing the list translations
-      if (trlist) then
-         lattr = list%trans
-      else
-         lattr = trans
-      end if
+      lattr = get_list_translations(list, trans)
 
       !$omp parallel default(none) &
       !$omp shared(self, mol, list, lattr, cutoff2, cn, dcndrlist, dcndL) &
-      !$omp shared(trlist, half) &
+      !$omp shared(half) &
       !$omp private(iat, jat, kat, itr, img, imgst, imgfin, izp, jzp, r2, rij, r1) &
       !$omp private(den, countf, countd, sigma) &
       !$omp private(cn_local, dcndrdiag_local, dcndL_local)
@@ -527,20 +505,9 @@ contains
             jzp = mol%id(jat)
             den = self%get_en_factor(izp, jzp)
 
-            if (trlist) then
-               imgst = list%inltr(kat)
-               imgfin = list%inltr(kat + 1) - 1
-            else
-               imgst = 1
-               imgfin = size(lattr, dim=2)
-            end if
-
+            call get_image_range(list, kat, size(lattr, 2), imgst, imgfin)
             do img = imgst, imgfin
-               if (trlist) then
-                  itr = list%nltr(img)
-               else
-                  itr = int(img)
-               end if
+               itr = get_image_translation(list, img)
                rij = mol%xyz(:, iat) - (mol%xyz(:, jat) + lattr(:, itr))
                r2 = sum(rij**2)
                if (r2 > cutoff2 .or. r2 < 1.0e-12_wp) cycle
@@ -701,7 +668,7 @@ contains
 
       integer :: iat, jat, izp, jzp, itr
       integer(i8) :: kat, img, imgst, imgfin
-      logical :: trlist, half
+      logical :: half
       real(wp) :: r2, r1, rij(3), countd(3), ds(3, 3), cutoff2, den
       real(wp) :: idamp, jdamp, dEdcnij, dEdcns
       real(wp), allocatable :: cn(:), lattr(:, :)
@@ -711,7 +678,6 @@ contains
       real(wp), allocatable :: gradient_local(:, :), sigma_local(:, :)
 
       cutoff2 = self%cutoff**2
-      trlist = allocated(list%nltr)
       half = .not. list%complete
 
       if (self%cut > 0.0_wp) then
@@ -719,15 +685,11 @@ contains
          call ncoord_list(self, mol, trans, cn, list)
       end if
 
-      if (trlist) then
-         lattr = list%trans
-      else
-         lattr = trans
-      end if
+      lattr = get_list_translations(list, trans)
 
       !$omp parallel default(none) &
       !$omp shared(self, mol, list, lattr, cutoff2, dEdcn, gradient, sigma, cn) &
-      !$omp shared(trlist, half) &
+      !$omp shared(half) &
       !$omp private(iat, jat, kat, itr, img, imgst, imgfin, izp, jzp, r2, rij, r1) &
       !$omp private(countd, ds, den, gradient_local, sigma_local, idamp, jdamp) &
       !$omp private(dEdcnij, dEdcns)
@@ -757,20 +719,9 @@ contains
                dEdcns = dEdcn(iat) * idamp
             end if
 
-            if (trlist) then
-               imgst = list%inltr(kat)
-               imgfin = list%inltr(kat + 1) - 1
-            else
-               imgst = 1
-               imgfin = size(lattr, dim=2)
-            end if
-
+            call get_image_range(list, kat, size(lattr, 2), imgst, imgfin)
             do img = imgst, imgfin
-               if (trlist) then
-                  itr = list%nltr(img)
-               else
-                  itr = int(img)
-               end if
+               itr = get_image_translation(list, img)
                rij = mol%xyz(:, iat) - (mol%xyz(:, jat) + lattr(:, itr))
                r2 = sum(rij**2)
                if (r2 > cutoff2 .or. r2 < 1.0e-12_wp) cycle
@@ -819,13 +770,14 @@ contains
       !> Cartesian Hessian in flattened (3*nat, 3*nat) representation
       real(wp), intent(inout) :: hessian(:, :)
 
-      !> Second derivative w.r.t. strain x -> (1 + eps) x, element (a, b, c, d) is eps_ab, eps_cd
+      !> Second derivative w.r.t. strain x -> (1 + eps) x,
+      !> element (a, b, c, d) is eps_ab, eps_cd
       real(wp), intent(inout) :: elst(:, :, :, :)
 
       integer :: ipair, npair, iat, jat, izp, jzp, itr
-      integer :: ic, jc, ii, jj, ia, ib
+      integer :: ic, jc, ii, jj
       real(wp) :: r2, r1, rij(3), cutoff2, den, dEdcnij
-      real(wp) :: countd, countd2, box(3, 3), pair_box(3, 3)
+      real(wp) :: countd, countd2, pair_box(3, 3)
       real(wp) :: idamp, jdamp
       real(wp), allocatable :: cn(:)
       real(wp), allocatable :: dcndr(:, :, :), dcndL(:, :, :)
@@ -843,14 +795,15 @@ contains
       if (self%cut > 0.0_wp) then
          allocate(cn(mol%nat), dcndr(3, mol%nat, mol%nat), dcndL(3, 3, mol%nat))
          call ncoord_d(self, mol, trans, cn, dcndr, dcndL)
-         call add_cn_cut_hessian(self%cut, cn, dcndr, dcndL, dEdcn, hessian, elst)
+         call add_cn_cut_hessian(self%cut, cn, dcndr, dEdcn, hessian)
+         call add_cn_cut_strain_hessian(self%cut, cn, dcndL, dEdcn, elst)
          deallocate(dcndr, dcndL)
       end if
 
       !$omp parallel default(none) &
       !$omp shared(self, mol, trans, cn, cutoff2, dEdcn, hessian, npair) &
-      !$omp private(ipair, iat, jat, izp, jzp, itr, ic, jc, ii, jj, ia, ib, r2, r1, &
-      !$omp& rij, den, dEdcnij, countd, countd2, box, pair_box, diagonal_local, &
+      !$omp private(ipair, iat, jat, izp, jzp, itr, ic, jc, ii, jj, r2, r1, &
+      !$omp& rij, den, dEdcnij, countd, countd2, pair_box, diagonal_local, &
       !$omp& idamp, jdamp) &
       !$omp reduction(+:elst_local)
       allocate(diagonal_local(3, 3, mol%nat), source=0.0_wp)
@@ -886,29 +839,7 @@ contains
             countd = den*self%ncoord_dcount(izp, jzp, r1)
             countd2 = den*self%ncoord_d2count(izp, jzp, r1)
 
-            do ic = 1, 3
-               do jc = 1, 3
-                  box(ic, jc) = dEdcnij * ( &
-                     & countd2*rij(ic)*rij(jc)/r2 &
-                     & - countd*rij(ic)*rij(jc)/(r2*r1))
-               end do
-               box(ic, ic) = box(ic, ic) + dEdcnij*countd/r1
-            end do
-            pair_box(:, :) = pair_box(:, :) + box(:, :)
-
-            ! The pair vector is linear in the strain, f_a r_b has two strain dependent factors
-            do jc = 1, 3
-               do ic = 1, 3
-                  do ib = 1, 3
-                     do ia = 1, 3
-                        elst_local(ia, ib, ic, jc) = elst_local(ia, ib, ic, jc) &
-                           & + box(ia, ic)*rij(ib)*rij(jc)
-                     end do
-                  end do
-                  elst_local(:, ic, ic, jc) = elst_local(:, ic, ic, jc) &
-                     & + dEdcnij*countd*rij(:)*rij(jc)/r1
-               end do
-            end do
+            call add_pair_hessian(dEdcnij, countd, countd2, rij, pair_box, elst_local)
          end do
 
          diagonal_local(:, :, iat) = diagonal_local(:, :, iat) + pair_box(:, :)
@@ -932,6 +863,7 @@ contains
          den = self%get_en_factor(izp, izp)
          dEdcnij = dEdcn(iat)
          if (self%cut > 0.0_wp) dEdcnij = dEdcnij*dlog_cn_cut(cn(iat), self%cut)
+         pair_box(:, :) = 0.0_wp
          do itr = 1, size(trans, dim=2)
             rij = -trans(:, itr)
             r2 = sum(rij**2)
@@ -940,25 +872,7 @@ contains
 
             countd = den*self%ncoord_dcount(izp, izp, r1)
             countd2 = den*self%ncoord_d2count(izp, izp, r1)
-            do ic = 1, 3
-               do ia = 1, 3
-                  box(ia, ic) = dEdcnij*(countd2 - countd/r1)*rij(ia)*rij(ic)/r2
-               end do
-               box(ic, ic) = box(ic, ic) + dEdcnij*countd/r1
-            end do
-
-            do jc = 1, 3
-               do ic = 1, 3
-                  do ib = 1, 3
-                     do ia = 1, 3
-                        elst_local(ia, ib, ic, jc) = elst_local(ia, ib, ic, jc) &
-                           & + box(ia, ic)*rij(ib)*rij(jc)
-                     end do
-                  end do
-                  elst_local(:, ic, ic, jc) = elst_local(:, ic, ic, jc) &
-                     & + dEdcnij*countd*rij(:)*rij(jc)/r1
-               end do
-            end do
+            call add_pair_hessian(dEdcnij, countd, countd2, rij, pair_box, elst_local)
          end do
       end do
       !$omp end do nowait
@@ -1001,64 +915,48 @@ contains
       real(wp), intent(in) :: dEdcn(:)
 
       !> Sorted complete CSR neighborlist
-      type(csr_list), intent(in), target :: list
+      type(csr_list), intent(in) :: list
 
       !> Cartesian Hessian blocks (3, 3, :) on the upper triangle of the list,
       !> the entry of atom j >= i in the row of atom i holds the block (j, i)
       real(wp), intent(inout) :: hesslist(:, :, :)
 
-      !> Second derivative w.r.t. strain x -> (1 + eps) x, element (a, b, c, d) is eps_ab, eps_cd
+      !> Second derivative w.r.t. strain x -> (1 + eps) x,
+      !> element (a, b, c, d) is eps_ab, eps_cd
       real(wp), intent(inout) :: elst(:, :, :, :)
 
-      integer :: iat, jat, izp, jzp, itr, nlow, ia, ib
-      integer(i8) :: kat, img, imgst, imgfin, hat, nfin
-      integer :: ic, jc
-      logical :: trlist, self_image
+      integer :: iat, jat, izp, jzp, itr
+      integer(i8) :: kat, img, imgst, imgfin
       real(wp) :: elst_local(3, 3, 3, 3)
-      real(wp), allocatable :: weights(:)
       real(wp) :: r2, r1, rij(3), cutoff2, den, dEdcnij
-      real(wp) :: countd, countd2, box(3, 3), pair_box(3, 3)
+      real(wp) :: countd, countd2, pair_box(3, 3)
       real(wp) :: idamp, jdamp
       real(wp), allocatable :: cn(:), lattr(:, :)
       real(wp), allocatable :: dcndL(:, :, :), dcndrlist(:, :)
       real(wp), allocatable :: diagonal(:, :, :)
 
       cutoff2 = self%cutoff**2
-      trlist = allocated(list%nltr)
 
       if (self%cut > 0.0_wp) then
          allocate(cn(mol%nat), dcndL(3, 3, mol%nat), &
             & dcndrlist(3, size(list%nlat)))
          call ncoord_d_list(self, mol, trans, cn, dcndrlist, dcndL, list)
-         call add_cn_cut_hessian_list(self%cut, cn, dcndrlist, dEdcn, hesslist, &
-            & list)
-         weights = dEdcn*d2log_cn_cut(cn, self%cut)
-         do iat = 1, mol%nat
-            do jc = 1, 3
-               do ic = 1, 3
-                  elst(:, :, ic, jc) = elst(:, :, ic, jc) &
-                     & + weights(iat)*dcndL(:, :, iat)*dcndL(ic, jc, iat)
-               end do
-            end do
-         end do
+         call add_cn_cut_hessian_list(self%cut, cn, dcndrlist, dEdcn, hesslist, list)
+         call add_cn_cut_strain_hessian(self%cut, cn, dcndL, dEdcn, elst)
          deallocate(dcndL, dcndrlist)
       end if
 
-      if (trlist) then
-         lattr = list%trans
-      else
-         lattr = trans
-      end if
+      lattr = get_list_translations(list, trans)
 
       allocate(diagonal(3, 3, mol%nat), source=0.0_wp)
       elst_local(:, :, :, :) = 0.0_wp
 
       ! Each thread owns the upper-triangle entries of row iat
       !$omp parallel do default(none) schedule(runtime) &
-      !$omp shared(self, mol, lattr, cn, cutoff2, dEdcn, list, trlist, hesslist) &
-      !$omp private(iat, jat, kat, izp, jzp, itr, img, imgst, imgfin, ic, jc, &
-      !$omp& r2, r1, rij, den, dEdcnij, countd, countd2, box, pair_box, &
-      !$omp& idamp, jdamp, nfin, nlow, ia, ib, self_image) &
+      !$omp shared(self, mol, lattr, cn, cutoff2, dEdcn, list, hesslist) &
+      !$omp private(iat, jat, kat, izp, jzp, itr, img, imgst, imgfin, &
+      !$omp& r2, r1, rij, den, dEdcnij, countd, countd2, pair_box, &
+      !$omp& idamp, jdamp) &
       !$omp reduction(+:diagonal, elst_local)
       do iat = 1, mol%nat
          izp = mol%id(iat)
@@ -1066,43 +964,24 @@ contains
          idamp = 1.0_wp
          if (self%cut > 0.0_wp) idamp = dlog_cn_cut(cn(iat), self%cut)
 
-         ! The upper triangle of the row ends before the first lower neighbor
-         nfin = list%inl(iat + 1) - 1
-         nlow = findloc(list%nlat(list%inl(iat) + 1:nfin) < iat, .true., dim=1)
-         if (nlow > 0) nfin = list%inl(iat) + nlow - 1
-         do kat = list%inl(iat), nfin
+         ! Evaluate each unordered pair once in the row of the atom of lower index
+         do kat = list%inl(iat), find_lower_start(list, iat) - 1
             jat = list%nlat(kat)
-            ! Evaluate each unordered pair once in the row of the atom of lower index;
-            ! self-images move rigidly with the atom, only the strain Hessian depends on them
-            if (jat < iat) cycle
-            self_image = jat == iat
             jzp = mol%id(jat)
             den = self%get_en_factor(izp, jzp)
 
             jdamp = 1.0_wp
             if (self%cut > 0.0_wp) jdamp = dlog_cn_cut(cn(jat), self%cut)
 
-            if (self_image) then
-               dEdcnij = dEdcn(iat)*idamp
-            else
-               dEdcnij = dEdcn(iat)*idamp + dEdcn(jat)*self%directed_factor*jdamp
+            dEdcnij = dEdcn(iat)*idamp
+            if (jat /= iat) then
+               dEdcnij = dEdcnij + dEdcn(jat)*self%directed_factor*jdamp
             end if
 
-            if (trlist) then
-               imgst = list%inltr(kat)
-               imgfin = list%inltr(kat + 1) - 1
-            else
-               imgst = 1
-               imgfin = size(lattr, dim=2)
-            end if
-
+            call get_image_range(list, kat, size(lattr, 2), imgst, imgfin)
             pair_box(:, :) = 0.0_wp
             do img = imgst, imgfin
-               if (trlist) then
-                  itr = list%nltr(img)
-               else
-                  itr = int(img)
-               end if
+               itr = get_image_translation(list, img)
                rij = mol%xyz(:, iat) - (mol%xyz(:, jat) + lattr(:, itr))
                r2 = sum(rij**2)
                if (r2 > cutoff2 .or. r2 < 1.0e-12_wp) cycle
@@ -1111,31 +990,12 @@ contains
                countd = den*self%ncoord_dcount(izp, jzp, r1)
                countd2 = den*self%ncoord_d2count(izp, jzp, r1)
 
-               do ic = 1, 3
-                  do jc = 1, 3
-                     box(ic, jc) = dEdcnij * ( &
-                        & countd2*rij(ic)*rij(jc)/r2 &
-                        & - countd*rij(ic)*rij(jc)/(r2*r1))
-                  end do
-                  box(ic, ic) = box(ic, ic) + dEdcnij*countd/r1
-               end do
-               pair_box(:, :) = pair_box(:, :) + box(:, :)
-
-               ! The pair vector is linear in the strain, f_a r_b has two strain dependent factors
-               do jc = 1, 3
-                  do ic = 1, 3
-                     do ib = 1, 3
-                        do ia = 1, 3
-                           elst_local(ia, ib, ic, jc) = elst_local(ia, ib, ic, jc) &
-                              & + box(ia, ic)*rij(ib)*rij(jc)
-                        end do
-                     end do
-                     elst_local(:, ic, ic, jc) = elst_local(:, ic, ic, jc) &
-                        & + dEdcnij*countd*rij(:)*rij(jc)/r1
-                  end do
-               end do
+               call add_pair_hessian(dEdcnij, countd, countd2, rij, pair_box, elst_local)
             end do
-            if (self_image) cycle
+
+            ! Self-images move rigidly with the atom, only the strain Hessian
+            ! depends on them
+            if (jat == iat) cycle
 
             diagonal(:, :, iat) = diagonal(:, :, iat) + pair_box(:, :)
             diagonal(:, :, jat) = diagonal(:, :, jat) + pair_box(:, :)
@@ -1144,14 +1004,10 @@ contains
       end do
       !$omp end parallel do
 
-      !$omp parallel do default(none) schedule(static) &
-      !$omp shared(mol, hesslist, list, diagonal) &
-      !$omp private(iat, hat)
       do iat = 1, mol%nat
-         hat = list%inl(iat)
-         hesslist(:, :, hat) = hesslist(:, :, hat) + diagonal(:, :, iat)
+         kat = list%inl(iat)
+         hesslist(:, :, kat) = hesslist(:, :, kat) + diagonal(:, :, iat)
       end do
-      !$omp end parallel do
 
       deallocate(diagonal)
       elst(:, :, :, :) = elst + elst_local
@@ -1161,7 +1017,7 @@ contains
 
    !> Add the cutoff-curvature term sum_k dE/dCN'_k f''(CN_k) grad(CN_k) grad(CN_k)^T.
    !> The f'(CN_k) Hessian(CN_k) term is handled by the pairwise Hessian routines.
-   subroutine add_cn_cut_hessian(cnmax, cn, dcndr, dcndL, dEdcn, hessian, elst)
+   subroutine add_cn_cut_hessian(cnmax, cn, dcndr, dEdcn, hessian)
       !> Maximum coordination number
       real(wp), intent(in) :: cnmax
       !> Unmodified coordination numbers
@@ -1169,14 +1025,10 @@ contains
       !> Cartesian derivatives of the unmodified coordination numbers,
       !> entries below sqrt(tiny) are set to zero
       real(wp), intent(inout) :: dcndr(:, :, :)
-      !> Lattice derivatives of the unmodified coordination numbers
-      real(wp), intent(in) :: dcndL(:, :, :)
       !> Derivative with respect to the capped coordination numbers
       real(wp), intent(in) :: dEdcn(:)
       !> Cartesian Hessian in flattened (3*nat, 3*nat) representation
       real(wp), intent(inout) :: hessian(:, :)
-      !> Second derivative w.r.t. strain
-      real(wp), intent(inout) :: elst(:, :, :, :)
 
       real(wp), parameter :: small = sqrt(tiny(1.0_wp))
       integer :: iat, jat, kat, ic, jc, ii, jj
@@ -1184,15 +1036,6 @@ contains
       real(wp), allocatable :: weights(:)
 
       weights = dEdcn*d2log_cn_cut(cn, cnmax)
-
-      do kat = 1, size(cn)
-         do jc = 1, 3
-            do ic = 1, 3
-               elst(:, :, ic, jc) = elst(:, :, ic, jc) &
-                  & + weights(kat)*dcndL(:, :, kat)*dcndL(ic, jc, kat)
-            end do
-         end do
-      end do
 
       ! Entries below sqrt(tiny) change the Hessian by about sqrt(tiny) relative
       ! to the other contributions, far below machine precision. Zeroing them
@@ -1225,7 +1068,7 @@ contains
 
    !> Add the cutoff-curvature term sum_k dE/dCN'_k f''(CN_k) G(:, k) G(:, k)^T
    !> with the CN gradient G(x, k) = dCN_k/dr_x to the Hessian blocks on the
-   !> upper triangle of a sorted complete neighbor list
+   !> upper triangle of a sorted complete neighborlist
    subroutine add_cn_cut_hessian_list(cnmax, cn, dcndrlist, dEdcn, hesslist, list)
 
       !> Maximum coordination number
@@ -1244,11 +1087,11 @@ contains
       !> Cartesian Hessian blocks (3, 3, :) on the upper triangle of the list
       real(wp), intent(inout) :: hesslist(:, :, :)
 
-      !> Sorted complete neighbor list
+      !> Sorted complete neighborlist
       type(csr_list), intent(in) :: list
 
-      integer :: iat, jat, jprev, kat, nat, nlow
-      integer(i8) :: hat, kpos, nfin
+      integer :: iat, jat, kat, nat
+      integer(i8) :: hat, kpos
       real(wp), allocatable :: weights(:), wgrad(:, :)
 
       nat = size(cn)
@@ -1257,7 +1100,7 @@ contains
       ! Each thread owns the blocks of row iat
       !$omp parallel default(none) &
       !$omp shared(nat, list, dcndrlist, weights, hesslist) &
-      !$omp private(iat, jat, jprev, kat, hat, kpos, nfin, nlow, wgrad)
+      !$omp private(iat, jat, kat, hat, kpos, wgrad)
       allocate(wgrad(3, nat), source=0.0_wp)
       !$omp do schedule(runtime)
       do iat = 1, nat
@@ -1268,18 +1111,9 @@ contains
             wgrad(:, kat) = wgrad(:, kat) + weights(kat)*dcndrlist(:, kpos)
          end do
 
-         ! The upper triangle of the row ends before the first lower neighbor
-         nfin = list%inl(iat + 1) - 1
-         nlow = findloc(list%nlat(list%inl(iat) + 1:nfin) < iat, .true., dim=1)
-         if (nlow > 0) nfin = list%inl(iat) + nlow - 1
-
-         ! Contract with G(jat, k) from the row of jat, once on the first image
-         ! of each neighbor, the self-images belong to the diagonal block
-         jprev = 0
-         do hat = list%inl(iat), nfin
+         ! Contract with G(jat, k) from the row of each upper neighbor jat
+         do hat = list%inl(iat), find_lower_start(list, iat) - 1
             jat = list%nlat(hat)
-            if (jat == jprev .or. (jat == iat .and. hat > list%inl(iat))) cycle
-            jprev = jat
             do kpos = list%inl(jat), list%inl(jat + 1) - 1
                hesslist(:, :, hat) = hesslist(:, :, hat) &
                   & + outerprod(dcndrlist(:, kpos), wgrad(:, list%nlat(kpos)))
@@ -1295,6 +1129,163 @@ contains
       !$omp end parallel
 
    end subroutine add_cn_cut_hessian_list
+
+
+   !> Add the strain part of the cutoff-curvature term,
+   !> sum_k dE/dCN'_k f''(CN_k) dCN_k/deps dCN_k/deps^T
+   pure subroutine add_cn_cut_strain_hessian(cnmax, cn, dcndL, dEdcn, elst)
+
+      !> Maximum coordination number
+      real(wp), intent(in) :: cnmax
+
+      !> Unmodified coordination numbers
+      real(wp), intent(in) :: cn(:)
+
+      !> Strain derivatives of the unmodified coordination numbers
+      real(wp), intent(in) :: dcndL(:, :, :)
+
+      !> Derivative with respect to the capped coordination numbers
+      real(wp), intent(in) :: dEdcn(:)
+
+      !> Second derivative with respect to strain
+      real(wp), intent(inout) :: elst(:, :, :, :)
+
+      integer :: iat, ic, jc
+      real(wp) :: weight
+
+      do iat = 1, size(cn)
+         weight = dEdcn(iat)*d2log_cn_cut(cn(iat), cnmax)
+         do jc = 1, 3
+            do ic = 1, 3
+               elst(:, :, ic, jc) = elst(:, :, ic, jc) &
+                  & + weight*dcndL(:, :, iat)*dcndL(ic, jc, iat)
+            end do
+         end do
+      end do
+
+   end subroutine add_cn_cut_strain_hessian
+
+   !> Add the second derivatives of one pair image with respect to the pair
+   !> vector and to strain
+   pure subroutine add_pair_hessian(dEdcnij, countd, countd2, rij, pair_box, elst)
+
+      !> Derivative of the expression with respect to the CN of the pair
+      real(wp), intent(in) :: dEdcnij
+
+      !> First derivative of the counting function
+      real(wp), intent(in) :: countd
+
+      !> Second derivative of the counting function
+      real(wp), intent(in) :: countd2
+
+      !> Pair vector
+      real(wp), intent(in) :: rij(3)
+
+      !> Second derivative with respect to the pair vector
+      real(wp), intent(inout) :: pair_box(3, 3)
+
+      !> Second derivative with respect to strain
+      real(wp), intent(inout) :: elst(3, 3, 3, 3)
+
+      integer :: ia, ib, ic, id
+      real(wp) :: r1, r2, dEdr, box(3, 3)
+
+      r2 = sum(rij**2)
+      r1 = sqrt(r2)
+      dEdr = dEdcnij*countd/r1
+
+      do ic = 1, 3
+         box(:, ic) = (dEdcnij*countd2 - dEdr)*rij(:)*rij(ic)/r2
+         box(ic, ic) = box(ic, ic) + dEdr
+      end do
+      pair_box(:, :) = pair_box + box
+
+      ! The strain derivative f_a r_b depends on the strain by the force and by
+      ! the pair vector, which is linear in the strain
+      do id = 1, 3
+         do ic = 1, 3
+            do ib = 1, 3
+               do ia = 1, 3
+                  elst(ia, ib, ic, id) = elst(ia, ib, ic, id) &
+                     & + box(ia, ic)*rij(ib)*rij(id)
+               end do
+            end do
+            elst(:, ic, ic, id) = elst(:, ic, ic, id) + dEdr*rij(:)*rij(id)
+         end do
+      end do
+
+   end subroutine add_pair_hessian
+
+
+   !> Translations referenced by the images of a neighborlist: the ones of the
+   !> list if it stores images, the given lattice points otherwise
+   pure function get_list_translations(list, trans) result(lattr)
+
+      !> CSR neighborlist
+      type(csr_list), intent(in) :: list
+
+      !> Lattice points
+      real(wp), intent(in) :: trans(:, :)
+
+      !> Translations of the images
+      real(wp), allocatable :: lattr(:, :)
+
+      if (allocated(list%nltr)) then
+         lattr = list%trans
+      else
+         lattr = trans
+      end if
+
+   end function get_list_translations
+
+   !> Range of the images of a neighborlist entry, all translations if the list
+   !> does not store images
+   pure subroutine get_image_range(list, kat, ntrans, first, last)
+
+      !> CSR neighborlist
+      type(csr_list), intent(in) :: list
+
+      !> Entry of the neighborlist
+      integer(i8), intent(in) :: kat
+
+      !> Number of translations
+      integer, intent(in) :: ntrans
+
+      !> First image of the entry
+      integer(i8), intent(out) :: first
+
+      !> Last image of the entry
+      integer(i8), intent(out) :: last
+
+      if (allocated(list%nltr)) then
+         first = list%inltr(kat)
+         last = list%inltr(kat + 1) - 1
+      else
+         first = 1
+         last = ntrans
+      end if
+
+   end subroutine get_image_range
+
+   !> Translation index of an image in the range of a neighborlist entry
+   pure function get_image_translation(list, img) result(itr)
+
+      !> CSR neighborlist
+      type(csr_list), intent(in) :: list
+
+      !> Image of the entry
+      integer(i8), intent(in) :: img
+
+      !> Index of the translation
+      integer :: itr
+
+      if (allocated(list%nltr)) then
+         itr = list%nltr(img)
+      else
+         itr = int(img)
+      end if
+
+   end function get_image_translation
 
 
    !> Evaluates the pairwise electronegativity factor

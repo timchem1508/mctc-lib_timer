@@ -85,7 +85,7 @@
 
 module mctc_csrlist_type
    use mctc_cutoff, only : get_lattice_points, get_periodic_axes
-   use mctc_csrlist_screening, only : screening_type
+   use mctc_csrlist_screening, only : screening_type, distance_screening
    use mctc_env, only : wp, i8, error_type, fatal_error
    use mctc_io, only : structure_type
    use mctc_io_math, only : matdet_3x3, matinv_3x3, crossprod
@@ -95,7 +95,6 @@ module mctc_csrlist_type
    private
 
    public :: csr_list, new_csr_list, compute_grid, grid_type
-   public :: distance_screening
 
 
    !> Neighborlist in CSR format
@@ -124,15 +123,6 @@ module mctc_csrlist_type
       !> Lattice translation vectors
       real(wp), allocatable :: trans(:, :)
    end type csr_list
-
-
-   !> Screening by the interatomic distance, the threshold is set to the
-   !> squared cutoff of the neighborlist on construction
-   type, extends(screening_type) :: distance_screening
-   contains
-      !> Check if a pair of atoms should be included based on a cutoff
-      procedure :: check_pair => check_pair_distance
-   end type distance_screening
 
 
    !> Cell-sorted linked cell grid used during the neighbor search
@@ -224,7 +214,7 @@ subroutine new_csr_list(self, screen, mol, error, wsc, cutoff, trans, complete)
    self%cutoff = cutoff_def
    if (present(cutoff)) self%cutoff = cutoff
 
-   select type(screen)
+   select type (screen)
    class is (distance_screening)
       screen%thresh = self%cutoff*self%cutoff
    end select
@@ -265,22 +255,17 @@ subroutine build_list(self, screen, mol, error, wsc)
    type(grid_type) :: grid
 
    logical :: periodic, use_wsc, lshift, lmulti
-   integer :: nat, iat, itr, nself, nimg_max, nimg_count
-   integer(i8) :: npair, nimgs, kat
-   real(wp) :: cutoff2, lat_inv(3, 3), cell_w(3), min_xyz(3), zero_vec(3), r2, det
+   integer :: nat, iat
+   integer(i8) :: npair, kat
+   real(wp) :: lat_inv(3, 3), cell_w(3), min_xyz(3), det
 
-   integer, allocatable :: cnt(:), icnt(:), self_tridx(:)
-   real(wp), allocatable :: self_r2(:)
-   integer(i8), allocatable :: tridx(:)
-   real(wp), allocatable :: trans(:, :)
+   integer, allocatable :: nneigh(:), nimage(:), self_images(:)
+   integer(i8), allocatable :: offset(:)
+   real(wp), allocatable :: self_r2(:), trans(:, :)
 
    nat = mol%nat
-   cutoff2 = self%cutoff**2
    periodic = any(mol%periodic)
    use_wsc = present(wsc)
-   nimg_max = 0
-   nself = 0
-   min_xyz = 0.0_wp
 
    ! 1. Generate lattice translations
    if (use_wsc) then
@@ -324,7 +309,8 @@ subroutine build_list(self, screen, mol, error, wsc)
    ! 3. Stencil of neighboring linked cells examined around each cell.
    call build_stencil(grid, lmulti)
 
-   ! For a case where the grid consists of a single cell
+   ! With at least three linked cells along each periodic direction every cell
+   ! of the stencil is one known periodic image, unless atoms are unwrapped
    grid%single = periodic .and. .not. use_wsc .and. .not. lmulti .and. .not. lshift
    if (grid%single) then
       ! Fill `trmap` by mapping each translation vector with an integer lattice shift
@@ -333,61 +319,43 @@ subroutine build_list(self, screen, mol, error, wsc)
       grid%single = grid%trmap(0, 0, 0) > 0
    end if
 
-   ! 4. Resolve the candidate self-images of the diagonal, which are independent
-   ! of the atom, the screening selects among them for each atom.
-   ! An image list with one entry per translation holds all images.
-   allocate(self_tridx(size(self%trans, 2)), self_r2(size(self%trans, 2)))
-   if (use_wsc) then
-      zero_vec = 0.0_wp
-      call find_wsc_pairs(self%trans, zero_vec, nimg_count, self_tridx, r2)
-      if (nimg_count > 0 .and. r2 <= cutoff2) nself = nimg_count
-      self_r2(:nself) = r2
-   else if (periodic) then
-      do itr = 1, size(self%trans, 2)
-         r2 = sum(self%trans(:, itr)**2)
-         if (r2 < epsilon(0.0_wp)) cycle
-         nself = nself + 1
-         self_tridx(nself) = itr
-         self_r2(nself) = r2
-      end do
-   end if
+   ! 4. Candidate self-images of the diagonal, which are the same for all atoms
+   call get_self_images(self%trans, self%cutoff, use_wsc, self_images, self_r2)
 
    ! 5. Counting pass, determines the exact size of every CSR array
-   allocate(cnt(nat), source=0)
-   allocate(icnt(nat), source=0)
-   allocate(tridx(nat + 1), source=1_i8)
-   call neighbor_pass(self, screen, mol, grid, use_wsc, .false., cnt, icnt, tridx, &
-      & self_tridx(:nself), self_r2(:nself), nimg_max, error)
+   allocate(nneigh(nat), nimage(nat), source=0)
+   allocate(offset(nat + 1), source=1_i8)
+   call neighbor_pass(self, screen, mol, grid, use_wsc, .false., self_images, &
+      & self_r2, nneigh, nimage, offset, error)
    if (allocated(error)) return
 
    ! 6. Offsets of each atom in the neighbor and the translation map
    do iat = 1, nat
-      self%inl(iat + 1) = self%inl(iat) + int(cnt(iat), i8) + 1_i8
-      tridx(iat + 1) = tridx(iat) + int(icnt(iat), i8)
+      self%inl(iat + 1) = self%inl(iat) + int(nneigh(iat), i8) + 1_i8
+      offset(iat + 1) = offset(iat) + int(nimage(iat), i8)
    end do
    npair = self%inl(nat + 1) - 1_i8
-   nimgs = tridx(nat + 1) - 1_i8
 
    ! 7. Allocate the CSR arrays
    allocate(self%nlat(npair))
    if (periodic) then
       allocate(self%inltr(npair + 1))
-      allocate(self%nltr(nimgs))
-      self%inltr(npair + 1) = nimgs + 1_i8
+      allocate(self%nltr(offset(nat + 1) - 1_i8))
+      self%inltr(npair + 1) = offset(nat + 1)
    end if
 
    ! 8. Filling pass
-   call neighbor_pass(self, screen, mol, grid, use_wsc, .true., cnt, icnt, tridx, &
-      & self_tridx(:nself), self_r2(:nself), nimg_max, error)
+   call neighbor_pass(self, screen, mol, grid, use_wsc, .true., self_images, &
+      & self_r2, nneigh, nimage, offset, error)
    if (allocated(error)) return
 
    ! 9. The Wigner-Seitz images belong to the Wigner-Seitz cell
    if (use_wsc) then
-      wsc%nimg_max = nimg_max
       allocate(wsc%nimg_list(npair))
       do kat = 1_i8, npair
          wsc%nimg_list(kat) = int(self%inltr(kat + 1) - self%inltr(kat))
       end do
+      wsc%nimg_max = maxval(wsc%nimg_list)
       call move_alloc(self%inltr, wsc%itr_list)
       call move_alloc(self%nltr, wsc%tridx_list)
    end if
@@ -395,8 +363,8 @@ subroutine build_list(self, screen, mol, error, wsc)
 end subroutine build_list
 
 !> Counting and filling pass over all cell pairs
-subroutine neighbor_pass(self, screen, mol, grid, use_wsc, lstore, cnt, icnt, tridx, &
-   & self_tridx, self_r2, nimg_max, error)
+subroutine neighbor_pass(self, screen, mol, grid, use_wsc, lstore, self_images, &
+   & self_r2, nneigh, nimage, offset, error)
 
    !> Instance of the neighborlist, filled if lstore is set
    type(csr_list), intent(inout) :: self
@@ -410,264 +378,381 @@ subroutine neighbor_pass(self, screen, mol, grid, use_wsc, lstore, cnt, icnt, tr
    !> Cell-sorted linked cell grid
    type(grid_type), intent(in) :: grid
 
-   !> Select the nearest images instead of all images within the cutoff
+   !> Select the nearest images instead of all images kept by the screening
    logical, intent(in) :: use_wsc
 
    !> Store the entries instead of counting them
    logical, intent(in) :: lstore
 
-   !> Number of neighbors of each atom, excluding the diagonal entry
-   integer, intent(inout) :: cnt(:)
-
-   !> Number of images of each atom, including the diagonal entry
-   integer, intent(inout) :: icnt(:)
-
-   !> Offset of each atom in the translation map, only used when storing
-   integer(i8), intent(in) :: tridx(:)
-
    !> Translation indices of the candidate images of the diagonal entry
-   integer, intent(in) :: self_tridx(:)
+   integer, intent(in) :: self_images(:)
 
    !> Squared distance of the candidate images of the diagonal entry
    real(wp), intent(in) :: self_r2(:)
 
-   !> Largest number of images found for a single pair
-   integer, intent(inout) :: nimg_max
+   !> Number of neighbors of each atom, excluding the diagonal entry
+   integer, intent(inout) :: nneigh(:)
+
+   !> Number of images of each atom, including the diagonal entry
+   integer, intent(inout) :: nimage(:)
+
+   !> Offset of each atom in the translation map, only used when storing
+   integer(i8), intent(in) :: offset(:)
 
    !> Error message, set if the two passes disagree
    type(error_type), allocatable, intent(out) :: error
 
-   integer :: nsten, ntr, nmax, nself
-   integer :: ic, shift, ns, jc, lcatidx, lcatidxst, lcatidxfin
-   integer :: checkat, checkatst, checkatfin, tr, trst, trfin
-   integer :: iat, jat, nn, nnst, inn, nimgs, nimg_count
-   integer(i8) :: pos, itp, itpst
-   real(wp) :: xi, yi, zi, xit, yit, zit, dx, dy, dz, r2, r2_min, vec(3)
-   logical :: lnltr, complete, include
-   real(wp), allocatable :: trans(:, :)
+   integer :: ic, jc, icell, ncell, itr, iat, jat, ipos, jpos, jst, jfin
+   integer :: jn, nn, nfound, nimgs, nimg
+   real(wp) :: vec(3)
+   logical :: failed
 
-   integer, allocatable :: jcl(:), itrl(:), tridx_arr(:)
+   integer, allocatable :: cells(:), cell_trans(:), imgs(:), neighbors(:)
 
-   nsten = size(grid%off, 2)
-   complete = self%complete
-   allocate(trans, source=self%trans)
-   lnltr = grid%periodic
-   ntr = 1
-   if (grid%periodic) ntr = size(self%trans, 2)
-   nmax = 0
+   failed = .false.
 
-   !$omp parallel default(none)&
-   !$omp& private(ic, shift, ns, jc, lcatidx, lcatidxst, lcatidxfin) &
-   !$omp& private(checkat, checkatst, checkatfin, tr, trst, trfin) &
-   !$omp& private(iat, jat, nn, nnst, inn, nimgs, nself, nimg_count, tridx_arr) &
-   !$omp& private(pos, itp, itpst) &
-   !$omp& private(xi, yi, zi, xit, yit, zit, dx, dy, dz, r2, r2_min, vec) &
-   !$omp& private(jcl, itrl, include) &
-   !$omp& shared(grid, error, self, lstore, tridx, cnt, icnt, self_tridx, self_r2) &
-   !$omp& shared(screen, mol, complete, use_wsc, lnltr, nsten, ntr, trans) &
-   !$omp& reduction(max: nmax)
+   !$omp parallel default(none) &
+   !$omp shared(self, screen, mol, grid, use_wsc, lstore, self_images, self_r2) &
+   !$omp shared(nneigh, nimage, offset) &
+   !$omp private(ic, jc, icell, ncell, itr, iat, jat, ipos, jpos, jst, jfin) &
+   !$omp private(jn, nn, nfound, nimgs, nimg, vec) &
+   !$omp private(cells, cell_trans, imgs, neighbors) &
+   !$omp reduction(.or.: failed)
+   allocate(cells(size(grid%off, 2)), cell_trans(size(grid%off, 2)))
    ! An image list with one entry per translation holds all images of a pair
-   allocate(jcl(nsten), itrl(nsten), tridx_arr(size(trans, 2)))
+   allocate(imgs(size(self%trans, 2)))
+   allocate(neighbors(maxval(grid%start(2:) - grid%start(:grid%ncell))))
 
    !$omp do schedule(runtime)
-   ! Loop over all cells in the grid instead of each individual atom
    do ic = 1, grid%ncell
-      lcatidxst = grid%start(ic)
-      lcatidxfin = grid%start(ic + 1) - 1
-      if (lcatidxfin < lcatidxst) cycle
+      if (grid%start(ic + 1) == grid%start(ic)) cycle
+      call resolve_stencil(grid, ic, cells, cell_trans, ncell)
 
-      ! A. Obtain which neighboring cells are should be examined
-      call resolve_stencil(grid, ic, jcl, itrl, ns)
+      do ipos = grid%start(ic), grid%start(ic + 1) - 1
+         iat = grid%cellatidx(ipos)
 
-      ! B. Loop over all atoms in the current cell
-      do lcatidx = lcatidxst, lcatidxfin
-         iat = grid%cellatidx(lcatidx)
-         xi = grid%x(lcatidx)
-         yi = grid%y(lcatidx)
-         zi = grid%z(lcatidx)
-
-         ! Self-images of the diagonal kept by the screening, the same in the
-         ! counting and the filling pass
-         nself = 0
-         if (lnltr) then
-            do inn = 1, size(self_tridx)
-               call screen%check_pair(mol, iat, iat, self_r2(inn), include)
-               if (.not. include) cycle
-               nself = nself + 1
-               tridx_arr(nself) = self_tridx(inn)
-            end do
-            nmax = max(nmax, nself)
-         end if
-
-         nn = 0
-         nimgs = nself
-         pos = 0_i8
-         itp = 0_i8
-
-         ! C. Inject the diagonal (self-interaction) at position one
+         ! The row starts with the atom itself and its periodic images
+         call screen_self_images(screen, mol, iat, self_images, self_r2, imgs, nimg)
          if (lstore) then
-            pos = self%inl(iat)
-            self%nlat(pos) = iat
-            if (lnltr) then
-               itp = tridx(iat)
-               self%inltr(pos) = itp
-               self%nltr(itp:itp + nself - 1) = tridx_arr(:nself)
-            end if
+            call store_entry(self, self%inl(iat), iat, offset(iat), imgs(:nimg))
          end if
+         nn = 0
+         nimgs = nimg
 
-         ! D. Examine the neighboring linked cells. Every linked cell is visited
-         ! once, all images of a pair are found together.
-         do shift = 1, ns
-            jc = jcl(shift)
-            checkatst = grid%start(jc)
-            checkatfin = grid%start(jc + 1) - 1
-            if (checkatfin < checkatst) cycle
+         ! Every linked cell is visited once, all images of a pair are found together
+         do icell = 1, ncell
+            jc = cells(icell)
+            jst = grid%start(jc)
+            jfin = grid%start(jc + 1) - 1
 
-            ! Atoms are sorted within a linked cell, the upper triangular mode
+            ! The atoms of a linked cell are sorted, the upper triangular mode
             ! only requires those with a larger index
-            if (.not. complete) then
-               checkatst = lower_bound(grid%cellatidx, checkatst, checkatfin, iat + 1)
-               if (checkatst > checkatfin) cycle
+            if (.not. self%complete) then
+               jst = lower_bound(grid%cellatidx, jst, jfin, iat + 1)
             end if
 
-            ! Translations to examine for the atoms of the linked cell
-            if (itrl(shift) > 0) then
-               trst = itrl(shift)
-               trfin = itrl(shift)
-            else
-               trst = 1
-               trfin = ntr
-            end if
-
-            ! E. Examine the interatomic distances, a single translation gives
-            ! at most one image of each atom
-            if (.not. lnltr .or. itrl(shift) > 0) then
-               xit = xi - trans(1, trst)
-               yit = yi - trans(2, trst)
-               zit = zi - trans(3, trst)
-               nnst = nn
-               do checkat = checkatst, checkatfin
-                  dx = xit - grid%x(checkat)
-                  dy = yit - grid%y(checkat)
-                  dz = zit - grid%z(checkat)
-                  r2 = dx*dx + dy*dy + dz*dz
-                  ! The atom itself is already stored as the diagonal entry
-                  if (r2 < epsilon(0.0_wp)) cycle
-                  call screen%check_pair(mol, iat, grid%cellatidx(checkat), r2, include)
-                  if (.not. include) cycle
-                  nn = nn + 1
-                  if (lstore) self%nlat(pos + nn) = grid%cellatidx(checkat)
-               end do
-               if (lstore .and. lnltr) then
-                  itpst = itp + nimgs - nnst - 1
-                  do inn = nnst + 1, nn
-                     self%inltr(pos + inn) = itpst + inn
-                     self%nltr(itpst + inn) = trst
+            ! With a single translation each atom of the cell has at most one image
+            itr = cell_trans(icell)
+            if (.not. grid%periodic) itr = 1
+            if (itr > 0) then
+               call find_neighbors(screen, mol, grid, iat, ipos, jst, jfin, &
+                  & self%trans(:, itr), neighbors, nfound)
+               if (lstore) then
+                  do jn = 1, nfound
+                     call store_entry(self, self%inl(iat) + nn + jn, neighbors(jn), &
+                        & offset(iat) + nimgs + jn - 1, [itr])
                   end do
                end if
-               nimgs = nimgs + nn - nnst
-               if (nn > nnst) nmax = max(nmax, 1)
+               nn = nn + nfound
+               nimgs = nimgs + nfound
                cycle
             end if
 
-            ! Collect all images of each atom in the linked cell
-            do checkat = checkatst, checkatfin
-               jat = grid%cellatidx(checkat)
+            do jpos = jst, jfin
+               jat = grid%cellatidx(jpos)
                if (jat == iat) cycle
+               vec(1) = grid%x(ipos) - grid%x(jpos)
+               vec(2) = grid%y(ipos) - grid%y(jpos)
+               vec(3) = grid%z(ipos) - grid%z(jpos)
 
-               nimg_count = 0
                if (use_wsc) then
-                  vec(1) = xi - grid%x(checkat)
-                  vec(2) = yi - grid%y(checkat)
-                  vec(3) = zi - grid%z(checkat)
-                  call find_wsc_pairs(trans, vec, nimg_count, tridx_arr, r2_min)
-                  if (nimg_count <= 0) cycle
-                  call screen%check_pair(mol, iat, jat, r2_min, include)
-                  if (.not. include) cycle
+                  call find_nearest_images(screen, mol, iat, jat, vec, self%trans, &
+                     & imgs, nimg)
                else
-                  xit = xi - grid%x(checkat)
-                  yit = yi - grid%y(checkat)
-                  zit = zi - grid%z(checkat)
-                  do tr = trst, trfin
-                     dx = xit - trans(1, tr)
-                     dy = yit - trans(2, tr)
-                     dz = zit - trans(3, tr)
-                     r2 = dx*dx + dy*dy + dz*dz
-                     if (r2 < epsilon(0.0_wp)) cycle
-                     call screen%check_pair(mol, iat, jat, r2, include)
-                     if (.not. include) cycle
-                     nimg_count = nimg_count + 1
-                     tridx_arr(nimg_count) = tr
-                  end do
+                  call find_images(screen, mol, iat, jat, vec, self%trans, imgs, nimg)
                end if
-               if (nimg_count <= 0) cycle
+               if (nimg == 0) cycle
 
                nn = nn + 1
-               nmax = max(nmax, nimg_count)
                if (lstore) then
-                  self%nlat(pos + nn) = jat
-                  if (lnltr) then
-                     self%inltr(pos + nn) = itp + nimgs
-                     self%nltr(itp + nimgs:itp + nimgs + nimg_count - 1) = &
-                        & tridx_arr(1:nimg_count)
-                  end if
+                  call store_entry(self, self%inl(iat) + nn, jat, offset(iat) + nimgs, &
+                     & imgs(:nimg))
                end if
-               nimgs = nimgs + nimg_count
+               nimgs = nimgs + nimg
             end do
          end do
 
          if (lstore) then
-            ! Check that the number of neighbors matches the expected count
-            if (nn /= cnt(iat) .or. nimgs /= icnt(iat)) then
-               call fatal_error(error, "[Fatal] counting and filling pass of "// &
-                  & "the neighborlist disagree")
-               exit
-            end if
+            failed = failed .or. nn /= nneigh(iat) .or. nimgs /= nimage(iat)
          else
-            cnt(iat) = nn
-            icnt(iat) = nimgs
-            ! Check that the neighbor counts are non-negative
-            if (cnt(iat) < 0 .or. icnt(iat) < 0) then
-               call fatal_error(error, "[Fatal] neighborlist of a single atom "// &
-                  & "exceeds the addressable range of the CSR index arrays")
-               exit
-            end if
+            nneigh(iat) = nn
+            nimage(iat) = nimgs
+            ! Negative counts result from an integer overflow
+            failed = failed .or. nn < 0 .or. nimgs < 0
          end if
       end do
    end do
    !$omp end do
 
-   deallocate(jcl, itrl, tridx_arr)
+   deallocate(cells, cell_trans, imgs, neighbors)
    !$omp end parallel
 
-   nimg_max = max(nimg_max, nmax)
+   if (failed .and. lstore) then
+      call fatal_error(error, "[Fatal] counting and filling pass of "// &
+         & "the neighborlist disagree")
+   else if (failed) then
+      call fatal_error(error, "[Fatal] neighborlist of a single atom "// &
+         & "exceeds the addressable range of the CSR index arrays")
+   end if
 
 end subroutine neighbor_pass
 
-!> Include a pair of atoms if it lies within the cutoff radius
-subroutine check_pair_distance(self, mol, iatom, jatom, r2, include)
+!> Store a neighbor and its images in the neighborlist
+pure subroutine store_entry(self, kat, jat, img, imgs)
 
-   !> Distance screening type instance
-   class(distance_screening), intent(in) :: self
+   !> Instance of the neighborlist
+   type(csr_list), intent(inout) :: self
+
+   !> Position of the entry in the neighbor map
+   integer(i8), intent(in) :: kat
+
+   !> Index of the neighboring atom
+   integer, intent(in) :: jat
+
+   !> Position of the first image in the translation map
+   integer(i8), intent(in) :: img
+
+   !> Translation indices of the images
+   integer, intent(in) :: imgs(:)
+
+   self%nlat(kat) = jat
+   if (allocated(self%nltr)) then
+      self%inltr(kat) = img
+      self%nltr(img:img + size(imgs) - 1) = imgs
+   end if
+
+end subroutine store_entry
+
+!> Find the neighbors of an atom in one linked cell for a single translation
+subroutine find_neighbors(screen, mol, grid, iat, ipos, jst, jfin, trans, &
+   & neighbors, nfound)
+
+   !> Screening instance
+   class(screening_type), intent(in) :: screen
+
+   !> Structure type
+   type(structure_type), intent(in) :: mol
+
+   !> Cell-sorted linked cell grid
+   type(grid_type), intent(in) :: grid
+
+   !> Index of the atom
+   integer, intent(in) :: iat
+
+   !> Position of the atom in the cell-ordered atom list
+   integer, intent(in) :: ipos
+
+   !> Position of the first atom to examine
+   integer, intent(in) :: jst
+
+   !> Position of the last atom to examine
+   integer, intent(in) :: jfin
+
+   !> Lattice translation vector of the linked cell
+   real(wp), intent(in) :: trans(3)
+
+   !> Indices of the neighboring atoms
+   integer, intent(inout) :: neighbors(:)
+
+   !> Number of neighboring atoms
+   integer, intent(out) :: nfound
+
+   integer :: jpos
+   real(wp) :: x, y, z, r2
+   logical :: include
+
+   x = grid%x(ipos) - trans(1)
+   y = grid%y(ipos) - trans(2)
+   z = grid%z(ipos) - trans(3)
+
+   nfound = 0
+   do jpos = jst, jfin
+      r2 = (x - grid%x(jpos))**2 + (y - grid%y(jpos))**2 + (z - grid%z(jpos))**2
+      ! The atom itself is already stored as the diagonal entry
+      if (r2 < epsilon(0.0_wp)) cycle
+      call screen%check_pair(mol, iat, grid%cellatidx(jpos), r2, include)
+      if (.not. include) cycle
+      nfound = nfound + 1
+      neighbors(nfound) = grid%cellatidx(jpos)
+   end do
+
+end subroutine find_neighbors
+
+!> Find all images of a pair kept by the screening
+subroutine find_images(screen, mol, iat, jat, vec, trans, imgs, nimg)
+
+   !> Screening instance
+   class(screening_type), intent(in) :: screen
 
    !> Structure type
    type(structure_type), intent(in) :: mol
 
    !> Index of the first atom
-   integer, intent(in) :: iatom
+   integer, intent(in) :: iat
 
    !> Index of the second atom
-   integer, intent(in) :: jatom
+   integer, intent(in) :: jat
 
-   !> Squared distance between the two atoms
-   real(wp), intent(in) :: r2
+   !> Interatomic vector
+   real(wp), intent(in) :: vec(3)
 
-   !> Return true if the pair should be included
-   logical, intent(out) :: include
+   !> Lattice translation vectors
+   real(wp), intent(in) :: trans(:, :)
 
-   include = r2 <= self%thresh
+   !> Translation indices of the images
+   integer, intent(inout) :: imgs(:)
 
-end subroutine check_pair_distance
+   !> Number of images
+   integer, intent(out) :: nimg
+
+   integer :: itr
+   real(wp) :: r2
+   logical :: include
+
+   nimg = 0
+   do itr = 1, size(trans, 2)
+      r2 = (vec(1) - trans(1, itr))**2 + (vec(2) - trans(2, itr))**2 &
+         & + (vec(3) - trans(3, itr))**2
+      if (r2 < epsilon(0.0_wp)) cycle
+      call screen%check_pair(mol, iat, jat, r2, include)
+      if (.not. include) cycle
+      nimg = nimg + 1
+      imgs(nimg) = itr
+   end do
+
+end subroutine find_images
+
+!> Find the nearest images of a pair in the Wigner-Seitz cell, none if the
+!> screening rejects the shortest distance
+subroutine find_nearest_images(screen, mol, iat, jat, vec, trans, imgs, nimg)
+
+   !> Screening instance
+   class(screening_type), intent(in) :: screen
+
+   !> Structure type
+   type(structure_type), intent(in) :: mol
+
+   !> Index of the first atom
+   integer, intent(in) :: iat
+
+   !> Index of the second atom
+   integer, intent(in) :: jat
+
+   !> Interatomic vector
+   real(wp), intent(in) :: vec(3)
+
+   !> Lattice translation vectors
+   real(wp), intent(in) :: trans(:, :)
+
+   !> Translation indices of the images
+   integer, intent(inout) :: imgs(:)
+
+   !> Number of images
+   integer, intent(out) :: nimg
+
+   real(wp) :: r2
+   logical :: include
+
+   call find_wsc_pairs(trans, vec, nimg, imgs, r2)
+   if (nimg == 0) return
+
+   call screen%check_pair(mol, iat, jat, r2, include)
+   if (.not. include) nimg = 0
+
+end subroutine find_nearest_images
+
+!> Collect the candidate periodic images of an atom with itself
+subroutine get_self_images(trans, cutoff, use_wsc, imgs, r2)
+
+   !> Lattice translation vectors
+   real(wp), intent(in) :: trans(:, :)
+
+   !> Realspace cutoff, only applied to the nearest images
+   real(wp), intent(in) :: cutoff
+
+   !> Select the nearest images instead of all images
+   logical, intent(in) :: use_wsc
+
+   !> Translation indices of the images
+   integer, allocatable, intent(out) :: imgs(:)
+
+   !> Squared distance of the images
+   real(wp), allocatable, intent(out) :: r2(:)
+
+   integer :: itr, nimg
+   real(wp) :: r2_min
+   real(wp), parameter :: origin(3) = 0.0_wp
+
+   if (use_wsc) then
+      allocate(imgs(size(trans, 2)))
+      call find_wsc_pairs(trans, origin, nimg, imgs, r2_min)
+      if (r2_min > cutoff**2) nimg = 0
+      imgs = imgs(:nimg)
+      allocate(r2(nimg), source=r2_min)
+   else
+      r2 = sum(trans**2, dim=1)
+      imgs = pack([(itr, itr = 1, size(trans, 2))], r2 >= epsilon(0.0_wp))
+      r2 = r2(imgs)
+   end if
+
+end subroutine get_self_images
+
+!> Select the periodic images of an atom with itself kept by the screening
+subroutine screen_self_images(screen, mol, iat, self_images, self_r2, imgs, nimg)
+
+   !> Screening instance
+   class(screening_type), intent(in) :: screen
+
+   !> Structure type
+   type(structure_type), intent(in) :: mol
+
+   !> Index of the atom
+   integer, intent(in) :: iat
+
+   !> Translation indices of the candidate images
+   integer, intent(in) :: self_images(:)
+
+   !> Squared distance of the candidate images
+   real(wp), intent(in) :: self_r2(:)
+
+   !> Translation indices of the images
+   integer, intent(inout) :: imgs(:)
+
+   !> Number of images
+   integer, intent(out) :: nimg
+
+   integer :: img
+   logical :: include
+
+   nimg = 0
+   do img = 1, size(self_images)
+      call screen%check_pair(mol, iat, iat, self_r2(img), include)
+      if (.not. include) cycle
+      nimg = nimg + 1
+      imgs(nimg) = self_images(img)
+   end do
+
+end subroutine screen_self_images
 
 !> Resolve the stencil around one cell into the list of cells to scan
 pure subroutine resolve_stencil(grid, ic, jcl, itrl, ns)
@@ -1047,6 +1132,9 @@ subroutine compute_grid(mol, cutoff, grid, det, lat_inv, cell_w, origin)
          ! Slab: construct the normal to the periodic plane
          dir(:, 1) = crossprod(grid_basis(:, p_axes(1)), grid_basis(:, p_axes(2)))
          dir(:, 1) = dir(:, 1) / norm2(dir(:, 1))
+
+      case default
+         ! Fully periodic: the basis is already complete
 
       end select
 

@@ -19,14 +19,13 @@
 !> Reexports access to the CSR neighborlist components.
 
 !> Environment module providing CSR-based neighborlist
-!> and Linear Algebra procedures based on this saprsity structure.
+!> and Linear Algebra procedures based on this sparsity structure.
 
 module mctc_csrlist
    use mctc_csrlist_linal, only : spgemv_csr, spsymv_csr, spmm_csr, spmspv_csr
-   use mctc_csrlist_screening, only : screening_type
+   use mctc_csrlist_screening, only : screening_type, distance_screening
    use mctc_csrlist_sortlist, only : sort_neighborlist, find_lower_start
-   use mctc_csrlist_type, only : csr_list, new_csr_list, compute_grid, &
-      & grid_type, distance_screening
+   use mctc_csrlist_type, only : csr_list, new_csr_list, compute_grid, grid_type
    implicit none
    public
 

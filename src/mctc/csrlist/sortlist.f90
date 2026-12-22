@@ -54,8 +54,9 @@ subroutine sort_neighborlist(list, wsc)
    nat = size(list%inl) - 1
    use_wsc = .false.
    if (present(wsc)) then
-      if (allocated(wsc%nimg_list)) &
-         & use_wsc = size(wsc%nimg_list, kind=i8) == size(list%nlat, kind=i8)
+      if (allocated(wsc%nimg_list)) then
+         use_wsc = size(wsc%nimg_list, kind=i8) == size(list%nlat, kind=i8)
+      end if
    end if
 
    nmax = 0
@@ -86,8 +87,9 @@ subroutine sort_neighborlist(list, wsc)
          perm(k) = int(iand(key(k), maskr(32, i8)))
       end do
 
-      if (allocated(list%nltr)) &
-         & call reorder_images(perm(:nrow), first, list%inltr, list%nltr)
+      if (allocated(list%nltr)) then
+         call reorder_images(perm(:nrow), first, list%inltr, list%nltr)
+      end if
 
       if (use_wsc) then
          call reorder_images(perm(:nrow), first, wsc%itr_list, wsc%tridx_list)
@@ -103,7 +105,7 @@ subroutine sort_neighborlist(list, wsc)
 end subroutine sort_neighborlist
 
 !> Move the images of the neighbors in one row to their sorted position
-pure subroutine reorder_images(perm, first, offset, image)
+pure subroutine reorder_images(perm, first, offset, tridx)
 
    !> Unsorted position in the row of each sorted neighbor
    integer, intent(in) :: perm(:)
@@ -115,22 +117,22 @@ pure subroutine reorder_images(perm, first, offset, image)
    integer(i8), intent(inout) :: offset(:)
 
    !> Translation index of each image
-   integer, intent(inout) :: image(:)
+   integer, intent(inout) :: tridx(:)
 
    integer :: k
    integer(i8) :: old, new, nimg
-   integer, allocatable :: image_old(:)
+   integer, allocatable :: tridx_old(:)
    integer(i8), allocatable :: offset_old(:)
 
    offset_old = offset(first:first + size(perm))
-   image_old = image(offset_old(1):offset_old(size(perm) + 1) - 1)
+   tridx_old = tridx(offset_old(1):offset_old(size(perm) + 1) - 1)
 
    new = offset_old(1)
    do k = 1, size(perm)
       old = offset_old(perm(k)) - offset_old(1)
       nimg = offset_old(perm(k) + 1) - offset_old(perm(k))
       offset(first + k - 1) = new
-      image(new:new + nimg - 1) = image_old(old + 1:old + nimg)
+      tridx(new:new + nimg - 1) = tridx_old(old + 1:old + nimg)
       new = new + nimg
    end do
 
