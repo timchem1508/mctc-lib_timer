@@ -17,7 +17,7 @@ module mctc_ncoord_type
    use, intrinsic :: iso_fortran_env, only : error_unit
    use mctc_csrlist, only : csr_list, find_lower_start
    use mctc_cutoff, only : get_lattice_points
-   use mctc_env, only : error_type, wp, i8
+   use mctc_env, only : error_type, fatal_error, wp, i8
    use mctc_io, only : structure_type
    use mctc_io_math, only : outerprod
 
@@ -753,7 +753,7 @@ contains
 
    !> Add dE/dCN contracted with the Cartesian Hessian of the
    !> coordination numbers, including the smooth CN cutoff if enabled.
-   subroutine add_coordination_number_hessian(self, mol, trans, dEdcn, hessian, elst)
+   subroutine add_coordination_number_hessian(self, mol, trans, dEdcn, hessian, dsigmadL)
 
       !> Coordination number container
       class(ncoord_type), intent(in) :: self
@@ -770,109 +770,89 @@ contains
       !> Cartesian Hessian in flattened (3*nat, 3*nat) representation
       real(wp), intent(inout) :: hessian(:, :)
 
-      !> Second derivative w.r.t. strain x -> (1 + eps) x,
-      !> element (a, b, c, d) is eps_ab, eps_cd
-      real(wp), intent(inout) :: elst(:, :, :, :)
+      !> Strain derivative dsigma_ab/deps_cd of the virial as element (a, b, c, d),
+      !> subtract delta(b, c)*sigma(a, d) for the symmetric second derivative
+      real(wp), intent(inout) :: dsigmadL(:, :, :, :)
 
-      integer :: ipair, npair, iat, jat, izp, jzp, itr
+      integer :: iat, jat, izp, jzp, itr
       integer :: ic, jc, ii, jj
       real(wp) :: r2, r1, rij(3), cutoff2, den, dEdcnij
       real(wp) :: countd, countd2, pair_box(3, 3)
-      real(wp) :: idamp, jdamp
+      real(wp) :: idamp, jdamp, quartic(6, 6), virial(6)
       real(wp), allocatable :: cn(:)
       real(wp), allocatable :: dcndr(:, :, :), dcndL(:, :, :)
 
-      ! Only diagonal Cartesian boxes receive contributions from more than one
-      ! unordered atom pair. Keep those thread-private and write off-diagonal
-      ! boxes directly from the thread owning the pair.
+      ! Thread-private diagonal boxes, all others are written by a single thread
       real(wp), allocatable :: diagonal_local(:, :, :)
-      real(wp) :: elst_local(3, 3, 3, 3)
 
       cutoff2 = self%cutoff**2
-      npair = mol%nat*(mol%nat - 1)/2
-      elst_local(:, :, :, :) = 0.0_wp
+      quartic(:, :) = 0.0_wp
+      virial(:) = 0.0_wp
 
       if (self%cut > 0.0_wp) then
          allocate(cn(mol%nat), dcndr(3, mol%nat, mol%nat), dcndL(3, 3, mol%nat))
          call ncoord_d(self, mol, trans, cn, dcndr, dcndL)
          call add_cn_cut_hessian(self%cut, cn, dcndr, dEdcn, hessian)
-         call add_cn_cut_strain_hessian(self%cut, cn, dcndL, dEdcn, elst)
+         call add_cn_cut_dsigmadL(self%cut, cn, dcndL, dEdcn, dsigmadL)
          deallocate(dcndr, dcndL)
       end if
 
       !$omp parallel default(none) &
-      !$omp shared(self, mol, trans, cn, cutoff2, dEdcn, hessian, npair) &
-      !$omp private(ipair, iat, jat, izp, jzp, itr, ic, jc, ii, jj, r2, r1, &
+      !$omp shared(self, mol, trans, cn, cutoff2, dEdcn, hessian) &
+      !$omp private(iat, jat, izp, jzp, itr, ic, jc, ii, jj, r2, r1, &
       !$omp& rij, den, dEdcnij, countd, countd2, pair_box, diagonal_local, &
       !$omp& idamp, jdamp) &
-      !$omp reduction(+:elst_local)
+      !$omp reduction(+:quartic, virial)
       allocate(diagonal_local(3, 3, mol%nat), source=0.0_wp)
 
       !$omp do schedule(runtime)
-      do ipair = 1, npair
-         iat = int(0.5_wp*(1.0_wp + sqrt(8.0_wp*real(ipair, wp) + 1.0_wp)))
-         if (iat*(iat - 1)/2 < ipair) iat = iat + 1
-         jat = ipair - (iat - 1)*(iat - 2)/2
-
-         izp = mol%id(iat)
-         jzp = mol%id(jat)
-         den = self%get_en_factor(izp, jzp)
-
-         ! Pre-calculate damping for the atoms i and j
-         idamp = 1.0_wp
-         jdamp = 1.0_wp
-         if (self%cut > 0.0_wp) then
-            idamp = dlog_cn_cut(cn(iat), self%cut)
-            jdamp = dlog_cn_cut(cn(jat), self%cut)
-         end if
-
-         ! Combined chain-rule factor for the pair contribution
-         dEdcnij = dEdcn(iat)*idamp + dEdcn(jat)*self%directed_factor*jdamp
-
-         pair_box(:, :) = 0.0_wp
-         do itr = 1, size(trans, dim=2)
-            rij = mol%xyz(:, iat) - (mol%xyz(:, jat) + trans(:, itr))
-            r2 = sum(rij**2)
-            if (r2 > cutoff2 .or. r2 < 1.0e-12_wp) cycle
-            r1 = sqrt(r2)
-
-            countd = den*self%ncoord_dcount(izp, jzp, r1)
-            countd2 = den*self%ncoord_d2count(izp, jzp, r1)
-
-            call add_pair_hessian(dEdcnij, countd, countd2, rij, pair_box, elst_local)
-         end do
-
-         diagonal_local(:, :, iat) = diagonal_local(:, :, iat) + pair_box(:, :)
-         diagonal_local(:, :, jat) = diagonal_local(:, :, jat) + pair_box(:, :)
-
-         do ic = 1, 3
-            ii = 3*(iat - 1) + ic
-            do jc = 1, 3
-               jj = 3*(jat - 1) + jc
-               hessian(ii, jj) = hessian(ii, jj) - pair_box(ic, jc)
-               hessian(jj, ii) = hessian(jj, ii) - pair_box(jc, ic)
-            end do
-         end do
-      end do
-      !$omp end do nowait
-
-      ! Self-images move rigidly with the atom, only the strain Hessian depends on them
-      !$omp do schedule(runtime)
       do iat = 1, mol%nat
          izp = mol%id(iat)
-         den = self%get_en_factor(izp, izp)
-         dEdcnij = dEdcn(iat)
-         if (self%cut > 0.0_wp) dEdcnij = dEdcnij*dlog_cn_cut(cn(iat), self%cut)
-         pair_box(:, :) = 0.0_wp
-         do itr = 1, size(trans, dim=2)
-            rij = -trans(:, itr)
-            r2 = sum(rij**2)
-            if (r2 > cutoff2 .or. r2 < 1.0e-12_wp) cycle
-            r1 = sqrt(r2)
 
-            countd = den*self%ncoord_dcount(izp, izp, r1)
-            countd2 = den*self%ncoord_d2count(izp, izp, r1)
-            call add_pair_hessian(dEdcnij, countd, countd2, rij, pair_box, elst_local)
+         idamp = 1.0_wp
+         if (self%cut > 0.0_wp) idamp = dlog_cn_cut(cn(iat), self%cut)
+
+         do jat = 1, iat
+            jzp = mol%id(jat)
+            den = self%get_en_factor(izp, jzp)
+
+            jdamp = 1.0_wp
+            if (self%cut > 0.0_wp) jdamp = dlog_cn_cut(cn(jat), self%cut)
+
+            ! Combined chain-rule factor for the pair contribution
+            dEdcnij = dEdcn(iat)*idamp
+            if (jat /= iat) then
+               dEdcnij = dEdcnij + dEdcn(jat)*self%directed_factor*jdamp
+            end if
+
+            pair_box(:, :) = 0.0_wp
+            do itr = 1, size(trans, dim=2)
+               rij = mol%xyz(:, iat) - (mol%xyz(:, jat) + trans(:, itr))
+               r2 = sum(rij**2)
+               if (r2 > cutoff2 .or. r2 < 1.0e-12_wp) cycle
+               r1 = sqrt(r2)
+
+               countd = den*self%ncoord_dcount(izp, jzp, r1)
+               countd2 = den*self%ncoord_d2count(izp, jzp, r1)
+
+               call add_pair_hessian(dEdcnij, countd, countd2, rij, pair_box, &
+                  & quartic, virial)
+            end do
+
+            ! Self-images move rigidly with the atom, only dsigmadL depends on them
+            if (jat == iat) cycle
+
+            diagonal_local(:, :, iat) = diagonal_local(:, :, iat) + pair_box(:, :)
+            diagonal_local(:, :, jat) = diagonal_local(:, :, jat) + pair_box(:, :)
+
+            do ic = 1, 3
+               ii = 3*(iat - 1) + ic
+               do jc = 1, 3
+                  jj = 3*(jat - 1) + jc
+                  hessian(ii, jj) = hessian(ii, jj) - pair_box(ic, jc)
+                  hessian(jj, ii) = hessian(jj, ii) - pair_box(jc, ic)
+               end do
+            end do
          end do
       end do
       !$omp end do nowait
@@ -892,15 +872,14 @@ contains
       deallocate(diagonal_local)
       !$omp end parallel
 
-      elst(:, :, :, :) = elst + elst_local
+      call add_strain_sums(quartic, virial, dsigmadL)
 
    end subroutine add_coordination_number_hessian
 
-   !> Add dE/dCN contracted with the Cartesian Hessian of the
-   !> coordination numbers using the CSR-based neighborlist,
-   !> including the smooth CN cutoff if enabled.
+   !> Add dE/dCN contracted with the CN Hessian on a neighborlist. With the smooth
+   !> CN cutoff the pattern has to cover twice the CN cutoff, otherwise the list.
    subroutine add_coordination_number_hessian_list(self, mol, trans, dEdcn, &
-      & list, hesslist, elst)
+      & list, pattern, hesslist, dsigmadL, error)
 
       !> Coordination number container
       class(ncoord_type), intent(in) :: self
@@ -914,52 +893,89 @@ contains
       !> Derivative of expression with respect to the coordination number
       real(wp), intent(in) :: dEdcn(:)
 
-      !> Sorted complete CSR neighborlist
+      !> CSR neighborlist, either a half list or a sorted complete list
       type(csr_list), intent(in) :: list
 
-      !> Cartesian Hessian blocks (3, 3, :) on the upper triangle of the list,
+      !> Pattern of the Hessian blocks, either the upper triangle or a sorted
+      !> complete pattern
+      type(csr_list), intent(in) :: pattern
+
+      !> Cartesian Hessian blocks (3, 3, :) on the upper triangle of the pattern,
       !> the entry of atom j >= i in the row of atom i holds the block (j, i)
       real(wp), intent(inout) :: hesslist(:, :, :)
 
-      !> Second derivative w.r.t. strain x -> (1 + eps) x,
-      !> element (a, b, c, d) is eps_ab, eps_cd
-      real(wp), intent(inout) :: elst(:, :, :, :)
+      !> Strain derivative dsigma_ab/deps_cd of the virial as element (a, b, c, d),
+      !> subtract delta(b, c)*sigma(a, d) for the symmetric second derivative
+      real(wp), intent(inout) :: dsigmadL(:, :, :, :)
+
+      !> Error handling
+      type(error_type), allocatable, intent(out) :: error
 
       integer :: iat, jat, izp, jzp, itr
-      integer(i8) :: kat, img, imgst, imgfin
-      real(wp) :: elst_local(3, 3, 3, 3)
+      integer(i8) :: kat, hat, img, imgst, imgfin
+      integer(i8), allocatable :: pos(:)
       real(wp) :: r2, r1, rij(3), cutoff2, den, dEdcnij
       real(wp) :: countd, countd2, pair_box(3, 3)
-      real(wp) :: idamp, jdamp
+      real(wp) :: idamp, jdamp, quartic(6, 6), virial(6)
       real(wp), allocatable :: cn(:), lattr(:, :)
       real(wp), allocatable :: dcndL(:, :, :), dcndrlist(:, :)
-      real(wp), allocatable :: diagonal(:, :, :)
+      type(csr_list) :: full
+
+      ! Thread-private diagonal blocks, all others are written by a single thread
+      real(wp), allocatable :: diagonal_local(:, :, :)
+
+      if (size(pattern%inl) /= size(list%inl)) then
+         call fatal_error(error, "CN Hessian pattern does not match the neighborlist")
+         return
+      end if
+
+      if (size(hesslist, 3, kind=i8) /= size(pattern%nlat, kind=i8)) then
+         call fatal_error(error, "CN Hessian blocks do not match the pattern")
+         return
+      end if
 
       cutoff2 = self%cutoff**2
+      lattr = get_list_translations(list, trans)
 
       if (self%cut > 0.0_wp) then
-         allocate(cn(mol%nat), dcndL(3, 3, mol%nat), &
-            & dcndrlist(3, size(list%nlat)))
-         call ncoord_d_list(self, mol, trans, cn, dcndrlist, dcndL, list)
-         call add_cn_cut_hessian_list(self%cut, cn, dcndrlist, dEdcn, hesslist, list)
-         call add_cn_cut_strain_hessian(self%cut, cn, dcndL, dEdcn, elst)
+         allocate(cn(mol%nat), dcndL(3, 3, mol%nat))
+         if (list%complete) then
+            allocate(dcndrlist(3, size(list%nlat, kind=i8)))
+            call ncoord_d_list(self, mol, lattr, cn, dcndrlist, dcndL, list)
+            call add_cn_cut_hessian_list(self%cut, self%directed_factor, cn, &
+               & dcndrlist, dEdcn, list, pattern, hesslist)
+         else
+            ! The smooth cutoff couples all neighbors, also the ones of lower index
+            call list%get_complete_pattern(full)
+            allocate(dcndrlist(3, size(full%nlat, kind=i8)))
+            call ncoord_d_list(self, mol, lattr, cn, dcndrlist, dcndL, full)
+            call add_cn_cut_hessian_list(self%cut, self%directed_factor, cn, &
+               & dcndrlist, dEdcn, full, pattern, hesslist)
+         end if
+         call add_cn_cut_dsigmadL(self%cut, cn, dcndL, dEdcn, dsigmadL)
          deallocate(dcndL, dcndrlist)
       end if
 
-      lattr = get_list_translations(list, trans)
-
-      allocate(diagonal(3, 3, mol%nat), source=0.0_wp)
-      elst_local(:, :, :, :) = 0.0_wp
+      quartic(:, :) = 0.0_wp
+      virial(:) = 0.0_wp
 
       ! Each thread owns the upper-triangle entries of row iat
-      !$omp parallel do default(none) schedule(runtime) &
-      !$omp shared(self, mol, lattr, cn, cutoff2, dEdcn, list, hesslist) &
-      !$omp private(iat, jat, kat, izp, jzp, itr, img, imgst, imgfin, &
+      !$omp parallel default(none) &
+      !$omp shared(self, mol, lattr, cn, cutoff2, dEdcn, list, pattern, hesslist) &
+      !$omp private(iat, jat, kat, hat, pos, izp, jzp, itr, img, imgst, imgfin, &
       !$omp& r2, r1, rij, den, dEdcnij, countd, countd2, pair_box, &
-      !$omp& idamp, jdamp) &
-      !$omp reduction(+:diagonal, elst_local)
+      !$omp& idamp, jdamp, diagonal_local) &
+      !$omp reduction(+:quartic, virial)
+      allocate(pos(mol%nat), source=0_i8)
+      allocate(diagonal_local(3, 3, mol%nat), source=0.0_wp)
+      !$omp do schedule(runtime)
       do iat = 1, mol%nat
          izp = mol%id(iat)
+
+         ! Position of the blocks of row iat in the pattern
+         do hat = pattern%inl(iat), find_lower_start(pattern, iat) - 1
+            pos(pattern%nlat(hat)) = hat
+         end do
 
          idamp = 1.0_wp
          if (self%cut > 0.0_wp) idamp = dlog_cn_cut(cn(iat), self%cut)
@@ -990,27 +1006,34 @@ contains
                countd = den*self%ncoord_dcount(izp, jzp, r1)
                countd2 = den*self%ncoord_d2count(izp, jzp, r1)
 
-               call add_pair_hessian(dEdcnij, countd, countd2, rij, pair_box, elst_local)
+               call add_pair_hessian(dEdcnij, countd, countd2, rij, pair_box, &
+                  & quartic, virial)
             end do
 
-            ! Self-images move rigidly with the atom, only the strain Hessian
-            ! depends on them
-            if (jat == iat) cycle
+            ! No block for self-images and pairs beyond the CN cutoff
+            hat = pos(jat)
+            if (jat == iat .or. hat == 0) cycle
 
-            diagonal(:, :, iat) = diagonal(:, :, iat) + pair_box(:, :)
-            diagonal(:, :, jat) = diagonal(:, :, jat) + pair_box(:, :)
-            hesslist(:, :, kat) = hesslist(:, :, kat) - pair_box(:, :)
+            diagonal_local(:, :, iat) = diagonal_local(:, :, iat) + pair_box(:, :)
+            diagonal_local(:, :, jat) = diagonal_local(:, :, jat) + pair_box(:, :)
+            hesslist(:, :, hat) = hesslist(:, :, hat) - pair_box(:, :)
+         end do
+
+         do hat = pattern%inl(iat), find_lower_start(pattern, iat) - 1
+            pos(pattern%nlat(hat)) = 0
          end do
       end do
-      !$omp end parallel do
-
+      !$omp end do
+      !$omp critical (add_coordination_number_hessian_list_)
       do iat = 1, mol%nat
-         kat = list%inl(iat)
-         hesslist(:, :, kat) = hesslist(:, :, kat) + diagonal(:, :, iat)
+         hat = pattern%inl(iat)
+         hesslist(:, :, hat) = hesslist(:, :, hat) + diagonal_local(:, :, iat)
       end do
+      !$omp end critical (add_coordination_number_hessian_list_)
+      deallocate(pos, diagonal_local)
+      !$omp end parallel
 
-      deallocate(diagonal)
-      elst(:, :, :, :) = elst + elst_local
+      call add_strain_sums(quartic, virial, dsigmadL)
 
    end subroutine add_coordination_number_hessian_list
 
@@ -1031,48 +1054,60 @@ contains
       real(wp), intent(inout) :: hessian(:, :)
 
       real(wp), parameter :: small = sqrt(tiny(1.0_wp))
-      integer :: iat, jat, kat, ic, jc, ii, jj
-      real(wp) :: factor
-      real(wp), allocatable :: weights(:)
+      integer :: iat, jat, kat, ic, ii, jj
+      real(wp) :: wgrad(3)
+      real(wp), allocatable :: weights(:), column(:, :, :)
 
       weights = dEdcn*d2log_cn_cut(cn, cnmax)
 
-      ! Entries below sqrt(tiny) change the Hessian by about sqrt(tiny) relative
-      ! to the other contributions, far below machine precision. Zeroing them
-      ! lets the loop skip them and avoids slow arithmetic on subnormal numbers.
-      ! Hardware flush-to-zero only covers values below tiny, it is enabled with
-      ! -ffast-math in gfortran and by default from -O1 in Intel compilers.
+      ! Zero negligible entries, which are skipped below and otherwise lead to slow
+      ! arithmetic on subnormal numbers
       where (abs(dcndr) < small) dcndr = 0.0_wp
 
-      ! Each thread owns complete Hessian columns, avoiding a matrix reduction.
-      !$omp parallel do collapse(2) schedule(runtime) default(none) &
-      !$omp shared(cn, dcndr, weights, hessian) &
-      !$omp private(iat, jat, kat, ic, jc, ii, jj, factor)
+      ! Each thread owns the blocks (iat, jat) of its atoms jat <= iat and their mirror
+      !$omp parallel default(none) shared(cn, dcndr, weights, hessian) &
+      !$omp private(iat, jat, kat, ic, ii, jj, wgrad, column)
+      allocate(column(3, 3, size(cn)))
+      !$omp do schedule(runtime)
       do jat = 1, size(cn)
-         do jc = 1, 3
-            jj = 3*(jat - 1) + jc
-            do kat = 1, size(cn)
-               factor = weights(kat)*dcndr(jc, jat, kat)
-               if (factor == 0.0_wp) cycle
-               do iat = 1, size(cn)
-                  do ic = 1, 3
-                     ii = 3*(iat - 1) + ic
-                     hessian(ii, jj) = hessian(ii, jj) + factor*dcndr(ic, iat, kat)
-                  end do
+         column(:, :, jat:) = 0.0_wp
+         do kat = 1, size(cn)
+            wgrad(:) = weights(kat)*dcndr(:, jat, kat)
+            if (all(wgrad == 0.0_wp)) cycle
+            do iat = jat, size(cn)
+               if (all(dcndr(:, iat, kat) == 0.0_wp)) cycle
+               do ic = 1, 3
+                  column(:, ic, iat) = column(:, ic, iat) + dcndr(:, iat, kat)*wgrad(ic)
                end do
             end do
          end do
+
+         jj = 3*(jat - 1)
+         do iat = jat, size(cn)
+            ii = 3*(iat - 1)
+            hessian(ii+1:ii+3, jj+1:jj+3) = hessian(ii+1:ii+3, jj+1:jj+3) &
+               & + column(:, :, iat)
+            if (iat == jat) cycle
+            hessian(jj+1:jj+3, ii+1:ii+3) = hessian(jj+1:jj+3, ii+1:ii+3) &
+               & + transpose(column(:, :, iat))
+         end do
       end do
-      !$omp end parallel do
+      !$omp end do
+      deallocate(column)
+      !$omp end parallel
+
    end subroutine add_cn_cut_hessian
 
-   !> Add the cutoff-curvature term sum_k dE/dCN'_k f''(CN_k) G(:, k) G(:, k)^T
-   !> with the CN gradient G(x, k) = dCN_k/dr_x to the Hessian blocks on the
-   !> upper triangle of a sorted complete neighborlist
-   subroutine add_cn_cut_hessian_list(cnmax, cn, dcndrlist, dEdcn, hesslist, list)
+   !> Add the cutoff-curvature term sum_k dE/dCN'_k f''(CN_k) grad(CN_k) grad(CN_k)^T
+   !> by visiting the neighbors k of each atom and their neighbors
+   subroutine add_cn_cut_hessian_list(cnmax, directed, cn, dcndrlist, dEdcn, list, &
+      & pattern, hesslist)
 
       !> Maximum coordination number
       real(wp), intent(in) :: cnmax
+
+      !> Factor of the contribution to the CN of the second atom, one or minus one
+      real(wp), intent(in) :: directed
 
       !> Coordination numbers
       real(wp), intent(in) :: cn(:)
@@ -1084,48 +1119,62 @@ contains
       !> Derivative with respect to the capped coordination numbers
       real(wp), intent(in) :: dEdcn(:)
 
-      !> Cartesian Hessian blocks (3, 3, :) on the upper triangle of the list
-      real(wp), intent(inout) :: hesslist(:, :, :)
-
       !> Sorted complete neighborlist
       type(csr_list), intent(in) :: list
 
-      integer :: iat, jat, kat, nat
-      integer(i8) :: hat, kpos
-      real(wp), allocatable :: weights(:), wgrad(:, :)
+      !> Upper triangle or sorted complete pattern of the Hessian blocks
+      type(csr_list), intent(in) :: pattern
+
+      !> Cartesian Hessian blocks (3, 3, :) on the upper triangle of the pattern
+      real(wp), intent(inout) :: hesslist(:, :, :)
+
+      integer :: iat, kat, nat, ic
+      integer(i8) :: hat, ipos, jpos
+      integer(i8), allocatable :: pos(:)
+      real(wp) :: wgrad(3)
+      real(wp), allocatable :: weights(:), grad(:, :)
 
       nat = size(cn)
       weights = dEdcn*d2log_cn_cut(cn, cnmax)
 
+      ! Derivative dCN_k/dr_j on the entry of j in row k, from the opposite motion of
+      ! both atoms of a pair, dCN_k/dr_j = -directed*dCN_j/dr_k
+      grad = -directed*dcndrlist
+      grad(:, list%inl(:nat)) = dcndrlist(:, list%inl(:nat))
+
       ! Each thread owns the blocks of row iat
       !$omp parallel default(none) &
-      !$omp shared(nat, list, dcndrlist, weights, hesslist) &
-      !$omp private(iat, jat, kat, hat, kpos, wgrad)
-      allocate(wgrad(3, nat), source=0.0_wp)
+      !$omp shared(nat, list, pattern, dcndrlist, grad, weights, hesslist) &
+      !$omp private(iat, kat, ic, hat, ipos, jpos, pos, wgrad)
+      allocate(pos(nat), source=0_i8)
       !$omp do schedule(runtime)
       do iat = 1, nat
-         ! Gather w_k G(iat, k) from the row of iat, zero for all CNs
-         ! independent of iat
-         do kpos = list%inl(iat), list%inl(iat + 1) - 1
-            kat = list%nlat(kpos)
-            wgrad(:, kat) = wgrad(:, kat) + weights(kat)*dcndrlist(:, kpos)
+         ! Position of the blocks of row iat, zero for atoms without a block
+         do hat = pattern%inl(iat), find_lower_start(pattern, iat) - 1
+            pos(pattern%nlat(hat)) = hat
          end do
 
-         ! Contract with G(jat, k) from the row of each upper neighbor jat
-         do hat = list%inl(iat), find_lower_start(list, iat) - 1
-            jat = list%nlat(hat)
-            do kpos = list%inl(jat), list%inl(jat + 1) - 1
-               hesslist(:, :, hat) = hesslist(:, :, hat) &
-                  & + outerprod(dcndrlist(:, kpos), wgrad(:, list%nlat(kpos)))
+         ! Neighbors k of iat and their neighbors, both including the atom itself
+         do ipos = list%inl(iat), list%inl(iat + 1) - 1
+            kat = list%nlat(ipos)
+            wgrad(:) = weights(kat)*dcndrlist(:, ipos)
+            ! Pairs of the list beyond the CN cutoff are zero
+            if (all(wgrad == 0.0_wp)) cycle
+            do jpos = list%inl(kat), list%inl(kat + 1) - 1
+               hat = pos(list%nlat(jpos))
+               if (hat == 0) cycle
+               do ic = 1, 3
+                  hesslist(:, ic, hat) = hesslist(:, ic, hat) + grad(:, jpos)*wgrad(ic)
+               end do
             end do
          end do
 
-         do kpos = list%inl(iat), list%inl(iat + 1) - 1
-            wgrad(:, list%nlat(kpos)) = 0.0_wp
+         do hat = pattern%inl(iat), find_lower_start(pattern, iat) - 1
+            pos(pattern%nlat(hat)) = 0
          end do
       end do
       !$omp end do
-      deallocate(wgrad)
+      deallocate(pos)
       !$omp end parallel
 
    end subroutine add_cn_cut_hessian_list
@@ -1133,7 +1182,7 @@ contains
 
    !> Add the strain part of the cutoff-curvature term,
    !> sum_k dE/dCN'_k f''(CN_k) dCN_k/deps dCN_k/deps^T
-   pure subroutine add_cn_cut_strain_hessian(cnmax, cn, dcndL, dEdcn, elst)
+   pure subroutine add_cn_cut_dsigmadL(cnmax, cn, dcndL, dEdcn, dsigmadL)
 
       !> Maximum coordination number
       real(wp), intent(in) :: cnmax
@@ -1147,8 +1196,8 @@ contains
       !> Derivative with respect to the capped coordination numbers
       real(wp), intent(in) :: dEdcn(:)
 
-      !> Second derivative with respect to strain
-      real(wp), intent(inout) :: elst(:, :, :, :)
+      !> Derivative of the virial with respect to strain
+      real(wp), intent(inout) :: dsigmadL(:, :, :, :)
 
       integer :: iat, ic, jc
       real(wp) :: weight
@@ -1157,17 +1206,18 @@ contains
          weight = dEdcn(iat)*d2log_cn_cut(cn(iat), cnmax)
          do jc = 1, 3
             do ic = 1, 3
-               elst(:, :, ic, jc) = elst(:, :, ic, jc) &
+               dsigmadL(:, :, ic, jc) = dsigmadL(:, :, ic, jc) &
                   & + weight*dcndL(:, :, iat)*dcndL(ic, jc, iat)
             end do
          end do
       end do
 
-   end subroutine add_cn_cut_strain_hessian
+   end subroutine add_cn_cut_dsigmadL
 
-   !> Add the second derivatives of one pair image with respect to the pair
-   !> vector and to strain
-   pure subroutine add_pair_hessian(dEdcnij, countd, countd2, rij, pair_box, elst)
+   !> Add one pair image to the pair Hessian A r_a r_c + D delta_ac and to the
+   !> packed strain sums A r_a r_b r_c r_d and D r_a r_b
+   pure subroutine add_pair_hessian(dEdcnij, countd, countd2, rij, pair_box, &
+      & quartic, virial)
 
       !> Derivative of the expression with respect to the CN of the pair
       real(wp), intent(in) :: dEdcnij
@@ -1184,37 +1234,64 @@ contains
       !> Second derivative with respect to the pair vector
       real(wp), intent(inout) :: pair_box(3, 3)
 
-      !> Second derivative with respect to strain
-      real(wp), intent(inout) :: elst(3, 3, 3, 3)
+      !> Packed fourth-order strain sum
+      real(wp), intent(inout) :: quartic(6, 6)
 
-      integer :: ia, ib, ic, id
-      real(wp) :: r1, r2, dEdr, box(3, 3)
+      !> Packed virial
+      real(wp), intent(inout) :: virial(6)
+
+      integer :: ic
+      real(wp) :: r2, force, curv, rr(6)
 
       r2 = sum(rij**2)
-      r1 = sqrt(r2)
-      dEdr = dEdcnij*countd/r1
+      force = dEdcnij*countd/sqrt(r2)
+      curv = (dEdcnij*countd2 - force)/r2
 
       do ic = 1, 3
-         box(:, ic) = (dEdcnij*countd2 - dEdr)*rij(:)*rij(ic)/r2
-         box(ic, ic) = box(ic, ic) + dEdr
+         pair_box(:, ic) = pair_box(:, ic) + curv*rij(ic)*rij
+         pair_box(ic, ic) = pair_box(ic, ic) + force
       end do
-      pair_box(:, :) = pair_box + box
 
-      ! The strain derivative f_a r_b depends on the strain by the force and by
-      ! the pair vector, which is linear in the strain
+      rr(1:3) = rij*rij
+      rr(4:6) = [rij(1)*rij(2), rij(1)*rij(3), rij(2)*rij(3)]
+      virial(:) = virial + force*rr
+      do ic = 1, 6
+         quartic(:, ic) = quartic(:, ic) + curv*rr(ic)*rr
+      end do
+
+   end subroutine add_pair_hessian
+
+   !> Add the strain derivative of the virial from the packed strain sums Q and S,
+   !> Q_abcd + delta_ac S_bd + delta_bc S_ad
+   pure subroutine add_strain_sums(quartic, virial, dsigmadL)
+
+      !> Packed fourth-order strain sum
+      real(wp), intent(in) :: quartic(6, 6)
+
+      !> Packed virial
+      real(wp), intent(in) :: virial(6)
+
+      !> Derivative of the virial with respect to strain
+      real(wp), intent(inout) :: dsigmadL(:, :, :, :)
+
+      ! Position of each Cartesian pair in the order xx, yy, zz, xy, xz, yz
+      integer, parameter :: idx(3, 3) = reshape([1, 4, 5, 4, 2, 6, 5, 6, 3], [3, 3])
+      integer :: ia, ib, ic, id
+
       do id = 1, 3
          do ic = 1, 3
             do ib = 1, 3
                do ia = 1, 3
-                  elst(ia, ib, ic, id) = elst(ia, ib, ic, id) &
-                     & + box(ia, ic)*rij(ib)*rij(id)
+                  dsigmadL(ia, ib, ic, id) = dsigmadL(ia, ib, ic, id) &
+                     & + quartic(idx(ia, ib), idx(ic, id))
                end do
             end do
-            elst(:, ic, ic, id) = elst(:, ic, ic, id) + dEdr*rij(:)*rij(id)
+            dsigmadL(ic, :, ic, id) = dsigmadL(ic, :, ic, id) + virial(idx(:, id))
+            dsigmadL(:, ic, ic, id) = dsigmadL(:, ic, ic, id) + virial(idx(:, id))
          end do
       end do
 
-   end subroutine add_pair_hessian
+   end subroutine add_strain_sums
 
 
    !> Translations referenced by the images of a neighborlist: the ones of the

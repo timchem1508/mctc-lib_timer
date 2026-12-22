@@ -94,7 +94,7 @@ subroutine new_wignerseitz_cell(self, mol, error)
    ! Count the images of every pair first, such that the image indices are
    ! only stored up to the largest number of images found
    allocate(self%nimg(mol%nat, mol%nat))
-   !$omp parallel do default(none) schedule(runtime) collapse(2) &
+   !$omp parallel do default(none) schedule(runtime) &
    !$omp& shared(mol, trans, self) private(iat, jat, vec, nimg, empty, min_r2)
    do iat = 1, mol%nat
       do jat = 1, mol%nat
@@ -107,7 +107,7 @@ subroutine new_wignerseitz_cell(self, mol, error)
    if (mol%nat > 0) self%nimg_max = maxval(self%nimg)
 
    allocate(self%tridx(self%nimg_max, mol%nat, mol%nat), source=0)
-   !$omp parallel do default(none) schedule(runtime) collapse(2) &
+   !$omp parallel do default(none) schedule(runtime) &
    !$omp& shared(mol, trans, self) private(iat, jat, vec, nimg, min_r2)
    do iat = 1, mol%nat
       do jat = 1, mol%nat

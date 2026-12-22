@@ -37,7 +37,9 @@ subroutine collect_sortlist(testsuite)
 
    testsuite = [ &
       & new_unittest("sorted-list-fullerene", test_sorted_list_fullerene), &
-      & new_unittest("sorted-list-x02", test_sorted_list_x02) &
+      & new_unittest("sorted-list-x02", test_sorted_list_x02), &
+      & new_unittest("half-list-fullerene", test_half_list_fullerene), &
+      & new_unittest("half-list-x02", test_half_list_x02) &
       & ]
 
 end subroutine collect_sortlist
@@ -236,5 +238,63 @@ subroutine test_sorted_list_x02(error)
    end do
 
 end subroutine test_sorted_list_x02
+
+!> Compare the completed pattern of a half list with the complete list
+subroutine check_half(error, mol, cutoff)
+
+   !> Error handling
+   type(error_type), allocatable, intent(out) :: error
+
+   !> Molecular structure data
+   type(structure_type), intent(in) :: mol
+
+   !> Realspace cutoff
+   real(wp), intent(in) :: cutoff
+
+   type(distance_screening) :: screen
+   type(csr_list) :: list, half, full
+
+   call new_csr_list(list, screen, mol, error, cutoff=cutoff, complete=.true.)
+   if (allocated(error)) return
+
+   call new_csr_list(half, screen, mol, error, cutoff=cutoff)
+   if (allocated(error)) return
+
+   call sort_neighborlist(list)
+   call half%get_complete_pattern(full)
+   if (size(full%nlat) /= size(list%nlat)) then
+      call test_failed(error, "Completed half list has a wrong number of entries")
+      return
+   end if
+   if (any(full%inl /= list%inl) .or. any(full%nlat /= list%nlat)) then
+      call test_failed(error, "Completed half list differs from the complete list")
+      return
+   end if
+
+end subroutine check_half
+
+subroutine test_half_list_fullerene(error)
+
+   !> Error handling
+   type(error_type), allocatable, intent(out) :: error
+
+   type(structure_type) :: mol
+
+   call get_structure(mol, "fullerene")
+   call check_half(error, mol, 5.0_wp)
+
+end subroutine test_half_list_fullerene
+
+subroutine test_half_list_x02(error)
+
+   !> Error handling
+   type(error_type), allocatable, intent(out) :: error
+
+   type(structure_type) :: mol
+
+   call get_structure(mol, "x02")
+   call check_half(error, mol, 8.0_wp)
+
+end subroutine test_half_list_x02
 
 end module test_sortlist

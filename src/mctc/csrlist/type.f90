@@ -122,6 +122,11 @@ module mctc_csrlist_type
 
       !> Lattice translation vectors
       real(wp), allocatable :: trans(:, :)
+   contains
+
+      !> Rebuild the neighbors of lower index from a half list
+      procedure :: get_complete_pattern
+
    end type csr_list
 
 
@@ -233,6 +238,63 @@ subroutine new_csr_list(self, screen, mol, error, wsc, cutoff, trans, complete)
    end if
 
 end subroutine new_csr_list
+
+!> Rebuild the neighbors of lower index from a half list, the rows are ordered as
+!> by `sort_neighborlist`
+subroutine get_complete_pattern(self, full)
+
+   !> Half neighborlist
+   class(csr_list), intent(in) :: self
+
+   !> Sorted complete pattern of the same pairs, without periodic images
+   type(csr_list), intent(out) :: full
+
+   integer :: iat, jat, nat
+   integer(i8) :: kat
+   integer(i8), allocatable :: lower(:), next(:)
+
+   nat = size(self%inl) - 1
+   full%complete = .true.
+
+   ! Number of neighbors of lower index of each atom
+   allocate(lower(nat), source=0_i8)
+   do iat = 1, nat
+      do kat = self%inl(iat) + 1, self%inl(iat + 1) - 1
+         lower(self%nlat(kat)) = lower(self%nlat(kat)) + 1
+      end do
+   end do
+
+   allocate(full%inl(nat + 1))
+   full%inl(1) = 1
+   do iat = 1, nat
+      full%inl(iat + 1) = full%inl(iat) + self%inl(iat + 1) - self%inl(iat) + lower(iat)
+      ! Position of the first neighbor of lower index
+      lower(iat) = full%inl(iat + 1) - lower(iat)
+   end do
+   allocate(full%nlat(full%inl(nat + 1) - 1))
+
+   ! The upper part of row iat gives the lower neighbor iat of each jat
+   next = lower
+   do iat = nat, 1, -1
+      full%nlat(full%inl(iat)) = iat
+      do kat = self%inl(iat) + 1, self%inl(iat + 1) - 1
+         jat = self%nlat(kat)
+         full%nlat(next(jat)) = iat
+         next(jat) = next(jat) + 1
+      end do
+   end do
+
+   ! The lower part of row iat gives in turn the upper neighbor iat of each jat
+   next = full%inl(:nat) + 1
+   do iat = nat, 1, -1
+      do kat = lower(iat), full%inl(iat + 1) - 1
+         jat = full%nlat(kat)
+         full%nlat(next(jat)) = iat
+         next(jat) = next(jat) + 1
+      end do
+   end do
+
+end subroutine get_complete_pattern
 
 !> Build the CSR neighborlist for a structure
 subroutine build_list(self, screen, mol, error, wsc)
