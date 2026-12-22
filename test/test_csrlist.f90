@@ -14,8 +14,8 @@
 
 !> Unit tests for compressed sparse row neighborlists
 module test_csrlist
-   use mctc_csrlist, only : csr_list, new_csr_list, compute_grid, grid_type, &
-      & distance_screening, screening_type
+   use mctc_csrlist, only : csr_list, new_csr_list, compute_grid, &
+      & get_linked_cell, grid_type, distance_screening, screening_type
    use mctc_cutoff, only : get_lattice_points, wrap_to_central_cell
    use mctc_env, only : wp, i8, timer_type, format_time
    use mctc_env_testing, only : new_unittest, unittest_type, error_type, &
@@ -83,6 +83,10 @@ subroutine collect_csrlist(testsuite)
       & new_unittest("grid-fullerene-cut-1", test_grid_fullerene_cut_1), &
       & new_unittest("grid-water-cut-1", test_grid_water_cut_1), &
       & new_unittest("grid-x02-1x1x4", test_grid_x02_114), &
+      & new_unittest("linked-cell-fullerene", test_linked_cell_fullerene), &
+      & new_unittest("linked-cell-x02-1x1x4", test_linked_cell_x02_114), &
+      & new_unittest("linked-cell-slab-2d", test_linked_cell_slab), &
+      & new_unittest("linked-cell-wire-1d", test_linked_cell_wire), &
       & new_unittest("csr-vs-verlet-mb01", test_list_mb01), &
       & new_unittest("csr-vs-verlet-fullerene-cut-5", test_list_fullerene_cut_5), &
       & new_unittest("csr-vs-verlet-feo2", test_list_feo2), &
@@ -388,6 +392,129 @@ subroutine test_grid_x02_114(error)
    call test_grid_gen(error, mol, cutoff, ref_nxyz)
 
 end subroutine test_grid_x02_114
+
+
+!> Check that every atom is in one linked cell and that all neighbors within the
+!> cutoff are in the same or in adjacent cells
+subroutine test_linked_cell_gen(error, mol, cutoff)
+
+   !> Error handling
+   type(error_type), allocatable, intent(out) :: error
+
+   !> Molecular structure data
+   type(structure_type), intent(in) :: mol
+
+   !> Cutoff radius
+   real(wp), intent(in) :: cutoff
+
+   type(grid_type) :: grid
+   integer :: iat, jat, itr, ic, dist(3)
+   real(wp) :: lat_inv(3, 3), cell_w(3), det, r2
+   integer, allocatable :: head(:), nxt(:), cell(:, :)
+   real(wp), allocatable :: trans(:, :)
+
+   call compute_grid(mol, cutoff, grid, det, lat_inv, cell_w)
+   if (maxval(grid%n_xyz) < 3) then
+      call test_failed(error, "Structure does not spread over several linked cells")
+      return
+   end if
+
+   allocate(head(grid%ncell), nxt(mol%nat), cell(3, mol%nat))
+   call get_linked_cell(mol, grid%n_xyz, head, nxt, lat_inv, cell_w)
+
+   cell(:, :) = 0
+   do ic = 1, grid%ncell
+      iat = head(ic)
+      do while (iat > 0)
+         if (any(cell(:, iat) /= 0)) then
+            call test_failed(error, "Atom is linked more than once")
+            return
+         end if
+         cell(1, iat) = mod(ic - 1, grid%n_xyz(1)) + 1
+         cell(2, iat) = mod((ic - 1)/grid%n_xyz(1), grid%n_xyz(2)) + 1
+         cell(3, iat) = (ic - 1)/(grid%n_xyz(1)*grid%n_xyz(2)) + 1
+         iat = nxt(iat)
+      end do
+   end do
+   if (any(cell == 0)) then
+      call test_failed(error, "Atom is missing in the linked cells")
+      return
+   end if
+
+   call get_lattice_points(mol%periodic, mol%lattice, 3*cutoff, trans, error)
+   if (allocated(error)) return
+
+   do iat = 1, mol%nat
+      do jat = 1, iat - 1
+         ! Only periodic directions connect the first and the last cell
+         dist(:) = abs(cell(:, iat) - cell(:, jat))
+         where (grid%pbc) dist = min(dist, grid%n_xyz - dist)
+         if (all(dist <= 1)) cycle
+         do itr = 1, size(trans, 2)
+            r2 = sum((mol%xyz(:, iat) - mol%xyz(:, jat) - trans(:, itr))**2)
+            if (r2 <= cutoff**2) then
+               call test_failed(error, "Neighbors are not in adjacent linked cells")
+               print "(a,2i6)", "Atoms:", iat, jat
+               return
+            end if
+         end do
+      end do
+   end do
+
+end subroutine test_linked_cell_gen
+
+
+subroutine test_linked_cell_fullerene(error)
+
+   !> Error handling
+   type(error_type), allocatable, intent(out) :: error
+
+   type(structure_type) :: mol
+
+   call get_structure(mol, "fullerene")
+   call test_linked_cell_gen(error, mol, 3.0_wp)
+
+end subroutine test_linked_cell_fullerene
+
+
+subroutine test_linked_cell_x02_114(error)
+
+   !> Error handling
+   type(error_type), allocatable, intent(out) :: error
+
+   type(structure_type) :: mol
+
+   call get_structure(mol, "x02")
+   call make_supercell(mol, [1, 1, 4])
+   call test_linked_cell_gen(error, mol, 10.0_wp)
+
+end subroutine test_linked_cell_x02_114
+
+
+subroutine test_linked_cell_slab(error)
+
+   !> Error handling
+   type(error_type), allocatable, intent(out) :: error
+
+   type(structure_type) :: mol
+
+   call get_slab(mol)
+   call test_linked_cell_gen(error, mol, 3.5_wp)
+
+end subroutine test_linked_cell_slab
+
+
+subroutine test_linked_cell_wire(error)
+
+   !> Error handling
+   type(error_type), allocatable, intent(out) :: error
+
+   type(structure_type) :: mol
+
+   call get_wire(mol)
+   call test_linked_cell_gen(error, mol, 3.3_wp)
+
+end subroutine test_linked_cell_wire
 
 
 !> Compare a neighborlist entry by entry against the Verlet reference built

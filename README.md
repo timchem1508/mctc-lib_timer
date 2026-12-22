@@ -16,7 +16,7 @@ The library supports reading and writing of molecular structures in more than tw
 - **Multi-format I/O**: Read and write structures in 12+ geometry formats
 - **Element data**: Access to atomic/covalent/vdW radii and Pauling electronegativities
 - **Coordination numbers**: Multiple counting functions (exponential, error function, electronegativity-weighted)
-- **Neighborlists**: Hybrid linked-cell + Verlet neighborlists in CSR format for molecules and 1D, 2D and 3D periodic systems, with sparse linear algebra on the same pattern. The pairs entering the list are selected by an extensible screening criterion
+- **Neighborlists**: Hybrid linked-cell + Verlet neighborlists in CSR format for molecules and 1D, 2D and 3D periodic systems, with sparse linear algebra on the same pattern. The pairs entering the list are selected by an extensible screening criterion. The linked-cell search is also available as a standalone routine (``get_linked_cell``)
 - **Helpful error messages**: Detailed error reporting with source location information
 - **Multiple build systems**: Support for meson, CMake, and fpm
 

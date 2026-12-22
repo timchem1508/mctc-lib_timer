@@ -94,7 +94,7 @@ module mctc_csrlist_type
    implicit none
    private
 
-   public :: csr_list, new_csr_list, compute_grid, grid_type
+   public :: csr_list, new_csr_list, compute_grid, get_linked_cell, grid_type
 
 
    !> Neighborlist in CSR format
@@ -896,67 +896,38 @@ subroutine sort_atoms(mol, grid, lat_inv, min_xyz, cell_w, lshift)
    !> At least one atom lives outside the primitive cell
    logical, intent(out) :: lshift
 
-   integer :: nat, ncell, nx, ny, nz, iat, ic, p, d, f, ix, iy, iz
-   real(wp) :: fr(3), fw(3)
+   integer :: nat, ncell, iat, ic, p
+   real(wp) :: pos(3)
+   logical :: shifted
    integer, allocatable :: cidx(:), cursor(:)
 
    nat = mol%nat
    ncell = grid%ncell
-   nx = grid%n_xyz(1)
-   ny = grid%n_xyz(2)
-   nz = grid%n_xyz(3)
    lshift = .false.
 
    allocate(cidx(nat))
    allocate(grid%start(ncell + 1), source=0)
 
-   if (grid%periodic) then
-      !$omp parallel do schedule(static) default(none) &
-      !$omp& private(iat, fr, fw, f, d, ix, iy, iz, ic) reduction(.or.: lshift) &
-      !$omp& shared(nat, nx, ny, nz, lat_inv, min_xyz, mol, grid, cidx)
-      do iat = 1, nat
-         fr = matmul(lat_inv, mol%xyz(:, iat) - min_xyz)
-         do d = 1, 3
-            ! Nonperiodic directions of the grid enclose all atoms
-            if (.not. grid%pbc(d)) then
-               fw(d) = fr(d)
-               cycle
-            end if
-            f = floor(fr(d))
-            fw(d) = fr(d) - f
-            ! Snap round-off at the upper cell face back to the lower one
-            if (fw(d) >= 1.0_wp - frac_tol) then
-               fw(d) = 0.0_wp
-               f = f + 1
-            end if
-            if (f /= 0) lshift = .true.
-         end do
+   !$omp parallel do schedule(static) default(none) &
+   !$omp& private(iat, pos, shifted, ic) reduction(.or.: lshift) &
+   !$omp& shared(nat, lat_inv, min_xyz, cell_w, mol, grid, cidx)
+   do iat = 1, nat
+      if (grid%periodic) then
          ! Allocation is based on fractional coordinates
-         ix = min(nx, max(1, int(fw(1)*nx) + 1))
-         iy = min(ny, max(1, int(fw(2)*ny) + 1))
-         iz = min(nz, max(1, int(fw(3)*nz) + 1))
-         ic = ix + nx*(iy - 1) + nx*ny*(iz - 1)
-         cidx(iat) = ic
-         !$omp atomic
-         grid%start(ic + 1) = grid%start(ic + 1) + 1
-      end do
-      !$omp end parallel do
-   else
-      ! Allocation is based on Cartesian coordinates
-      !$omp parallel do schedule(static) default(none) &
-      !$omp& private(iat, ix, iy, iz, ic) &
-      !$omp& shared(nat, nx, ny, nz, mol, min_xyz, cell_w, grid, cidx)
-      do iat = 1, nat
-         ix = min(nx, max(1, int((mol%xyz(1, iat) - min_xyz(1))/cell_w(1)) + 1))
-         iy = min(ny, max(1, int((mol%xyz(2, iat) - min_xyz(2))/cell_w(2)) + 1))
-         iz = min(nz, max(1, int((mol%xyz(3, iat) - min_xyz(3))/cell_w(3)) + 1))
-         ic = ix + nx*(iy - 1) + nx*ny*(iz - 1)
-         cidx(iat) = ic
-         !$omp atomic
-         grid%start(ic + 1) = grid%start(ic + 1) + 1
-      end do
-      !$omp end parallel do
-   end if
+         pos(:) = matmul(lat_inv, mol%xyz(:, iat) - min_xyz)
+         call wrap_fractional(grid%pbc, pos, shifted)
+         lshift = lshift .or. shifted
+         pos(:) = pos*grid%n_xyz
+      else
+         ! Allocation is based on Cartesian coordinates
+         pos(:) = (mol%xyz(:, iat) - min_xyz)/cell_w
+      end if
+      ic = get_cell_index(grid%n_xyz, pos)
+      cidx(iat) = ic
+      !$omp atomic
+      grid%start(ic + 1) = grid%start(ic + 1) + 1
+   end do
+   !$omp end parallel do
 
    grid%start(1) = 1
    do ic = 1, ncell
@@ -987,6 +958,54 @@ subroutine sort_atoms(mol, grid, lat_inv, min_xyz, cell_w, lshift)
    !$omp end parallel do
 
 end subroutine sort_atoms
+
+!> Wrap fractional coordinates into the central cell along the periodic directions
+pure subroutine wrap_fractional(pbc, fract, shifted)
+
+   !> Periodic boundaries flag of each direction
+   logical, intent(in) :: pbc(3)
+
+   !> Fractional coordinates, in [0, 1) along the periodic directions on exit
+   real(wp), intent(inout) :: fract(3)
+
+   !> The atom lives outside the central cell
+   logical, intent(out) :: shifted
+
+   integer :: dim, ishift
+
+   shifted = .false.
+   do dim = 1, 3
+      if (.not. pbc(dim)) cycle
+      ishift = floor(fract(dim))
+      fract(dim) = fract(dim) - ishift
+      ! Snap round-off at the upper cell face back to the lower one
+      if (fract(dim) >= 1.0_wp - frac_tol) then
+         fract(dim) = 0.0_wp
+         ishift = ishift + 1
+      end if
+      shifted = shifted .or. ishift /= 0
+   end do
+
+end subroutine wrap_fractional
+
+!> Flattened index of the linked cell at a position given in units of the cells
+pure function get_cell_index(n_xyz, pos) result(ic)
+
+   !> Number of linked cells along the x, y, and z directions
+   integer, intent(in) :: n_xyz(3)
+
+   !> Position relative to the grid origin in units of the linked cells
+   real(wp), intent(in) :: pos(3)
+
+   !> Index of the linked cell
+   integer :: ic
+
+   integer :: cell(3)
+
+   cell(:) = min(n_xyz, max(1, int(pos) + 1))
+   ic = cell(1) + n_xyz(1)*(cell(2) - 1) + n_xyz(1)*n_xyz(2)*(cell(3) - 1)
+
+end function get_cell_index
 
 !> Build the offsets of the neighboring linked cells: the 27 adjacent cells, or
 !> all linked cells along periodic directions with fewer than 3 linked cells
@@ -1174,6 +1193,82 @@ subroutine compute_grid(mol, cutoff, grid, det, lat_inv, cell_w, origin)
    if (present(origin)) origin = grid_origin
 
 end subroutine compute_grid
+
+!> Build a linked cell list on the grid obtained from `compute_grid`. Returns the
+!> chain-ordered lists `head` and `nxt`, the atoms of cell `ic` are `head(ic)`,
+!> `nxt(head(ic))`, ... until the index is zero.
+!>
+!> Atoms are wrapped into the central cell along the periodic directions only.
+!> Along the nonperiodic directions of molecules, wires and slabs the grid
+!> encloses all atoms.
+subroutine get_linked_cell(mol, n_xyz, head, nxt, lat_inv, cell_w)
+
+   !> Structure type
+   type(structure_type), intent(in) :: mol
+
+   !> Number of linked cells along the x, y, and z directions
+   integer, intent(in) :: n_xyz(3)
+
+   !> First atom of each linked cell, zero for an empty cell
+   integer, intent(out) :: head(:)
+
+   !> Next atom in each linked-cell chain, indexed by atom
+   integer, intent(out) :: nxt(:)
+
+   !> Inverse of the grid basis from compute_grid, required for periodic systems
+   real(wp), intent(in), optional :: lat_inv(3, 3)
+
+   !> Width of each grid cell, required for molecular systems
+   real(wp), intent(in), optional :: cell_w(3)
+
+   integer :: iat, ic, dim, ndim, p_axes(3)
+   real(wp) :: pos(3), lower(3)
+   logical :: pbc(3), use_fract, shifted
+
+   head(:) = 0
+   nxt(:) = 0
+
+   call get_periodic_axes(mol%periodic, ndim, p_axes)
+   pbc(:) = .false.
+   pbc(p_axes(:ndim)) = .true.
+
+   use_fract = ndim > 0 .and. present(lat_inv)
+   if (use_fract) then
+      ! Fractional coordinate of the lower grid bound, which is the padded extent
+      ! of the atoms along the nonperiodic directions
+      lower(:) = 0.0_wp
+      do dim = 1, 3
+         if (pbc(dim)) cycle
+         lower(dim) = minval(matmul(lat_inv(dim, :), mol%xyz)) &
+            & - buffer*norm2(lat_inv(dim, :))
+      end do
+   else if (present(cell_w)) then
+      lower(:) = minval(mol%xyz, dim=2) - buffer
+   else
+      return
+   end if
+
+   !$omp parallel do default(none) schedule(static) &
+   !$omp shared(mol, n_xyz, head, nxt, lat_inv, cell_w, pbc, lower, use_fract) &
+   !$omp private(iat, ic, pos, shifted)
+   do iat = 1, mol%nat
+      if (use_fract) then
+         pos(:) = matmul(lat_inv, mol%xyz(:, iat)) - lower
+         call wrap_fractional(pbc, pos, shifted)
+         pos(:) = pos*n_xyz
+      else
+         pos(:) = (mol%xyz(:, iat) - lower)/cell_w
+      end if
+      ic = get_cell_index(n_xyz, pos)
+
+      !$omp atomic capture
+      nxt(iat) = head(ic)
+      head(ic) = iat
+      !$omp end atomic
+   end do
+   !$omp end parallel do
+
+end subroutine get_linked_cell
 
 
 end module mctc_csrlist_type
