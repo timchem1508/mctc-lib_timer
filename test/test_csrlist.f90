@@ -14,7 +14,7 @@
 
 !> Unit tests for compressed sparse row neighborlists
 module test_csrlist
-   use mctc_csrlist, only : csr_list, new_csr_list, compute_grid, &
+   use mctc_csrlist, only : csr_list, new_csr_list, reduce_list, compute_grid, &
       & get_linked_cell, grid_type, distance_screening, screening_type
    use mctc_cutoff, only : get_lattice_points, wrap_to_central_cell
    use mctc_env, only : wp, i8, timer_type, format_time
@@ -107,6 +107,10 @@ subroutine collect_csrlist(testsuite)
       & new_unittest("screen-radius-nacl", test_screen_radius_nacl), &
       & new_unittest("screen-reject-feo2", test_screen_reject_feo2), &
       & new_unittest("screen-wsc-element-feo2", test_screen_wsc_element_feo2), &
+      & new_unittest("reduce-element-mb01", test_reduce_element_mb01), &
+      & new_unittest("reduce-radius-nacl", test_reduce_radius_nacl), &
+      & new_unittest("reduce-radius-slab-2d", test_reduce_radius_slab), &
+      & new_unittest("reduce-reject-feo2", test_reduce_reject_feo2), &
       & new_unittest("wsc-reuse", test_wsc_reuse), &
       & new_unittest("empty-structure", test_empty_structure) &
       & ]
@@ -1384,6 +1388,139 @@ subroutine test_screen_wsc_element_feo2(error)
    call test_screen_wsc_gen(error, mol, 29.0_wp, screen)
 
 end subroutine test_screen_wsc_element_feo2
+
+
+!> Compare a reduced neighborlist against the list built with the same screening,
+!> both searches use the same grid and give the same order of the entries
+subroutine test_reduce_gen(error, mol, cutoff, screen)
+
+   !> Error handling
+   type(error_type), allocatable, intent(out) :: error
+
+   !> Molecular structure data
+   type(structure_type), intent(in) :: mol
+
+   !> Cutoff radius of the initial list
+   real(wp), intent(in) :: cutoff
+
+   !> Screening applied to the initial list
+   class(screening_type), intent(inout) :: screen
+
+   type(csr_list) :: list, ref, reduced
+   type(distance_screening) :: dist
+   integer :: imode
+
+   do imode = 1, 2
+      call new_csr_list(list, dist, mol, error, cutoff=cutoff, complete=imode == 2)
+      if (allocated(error)) return
+
+      call new_csr_list(ref, screen, mol, error, cutoff=cutoff, complete=imode == 2)
+      if (allocated(error)) return
+
+      call reduce_list(list, screen, mol, reduced)
+
+      if (size(reduced%nlat) >= size(list%nlat)) then
+         call test_failed(error, "Screening does not reduce the neighborlist")
+         return
+      end if
+
+      call check(error, reduced%complete .eqv. list%complete, &
+         & "Reduced list changes between half and complete")
+      if (allocated(error)) return
+
+      call check(error, size(reduced%nlat), size(ref%nlat), &
+         & "Number of entries does not match the reference")
+      if (allocated(error)) return
+
+      if (any(reduced%inl /= ref%inl) .or. any(reduced%nlat /= ref%nlat)) then
+         call test_failed(error, "Neighbors do not match the reference")
+         return
+      end if
+
+      call check(error, allocated(reduced%nltr), any(mol%periodic), &
+         & "Images are not stored for periodic systems only")
+      if (allocated(error)) return
+
+      if (.not. allocated(reduced%nltr)) cycle
+      call check(error, size(reduced%nltr), size(ref%nltr), &
+         & "Number of images does not match the reference")
+      if (allocated(error)) return
+
+      if (any(reduced%inltr /= ref%inltr) .or. any(reduced%nltr /= ref%nltr) &
+         & .or. any(abs(reduced%trans - ref%trans) > thr)) then
+         call test_failed(error, "Images do not match the reference")
+         return
+      end if
+   end do
+
+end subroutine test_reduce_gen
+
+
+!> Molecular neighborlist without the pairs of one element
+subroutine test_reduce_element_mb01(error)
+
+   !> Error handling
+   type(error_type), allocatable, intent(out) :: error
+
+   type(structure_type) :: mol
+   type(element_screening) :: screen
+
+   call get_structure(mol, "mindless01")
+
+   screen%exclude = 1
+   call test_reduce_gen(error, mol, 15.0_wp, screen)
+
+end subroutine test_reduce_element_mb01
+
+
+!> Reduction of the cutoff in a periodic system
+subroutine test_reduce_radius_nacl(error)
+
+   !> Error handling
+   type(error_type), allocatable, intent(out) :: error
+
+   type(structure_type) :: mol
+   type(radius_screening) :: screen
+
+   call get_structure(mol, "nacl")
+   call make_supercell(mol, [2, 2, 2])
+
+   screen%thresh = 6.0_wp**2
+   call test_reduce_gen(error, mol, 15.0_wp, screen)
+
+end subroutine test_reduce_radius_nacl
+
+
+!> Reduction of the cutoff in a system with two periodic directions
+subroutine test_reduce_radius_slab(error)
+
+   !> Error handling
+   type(error_type), allocatable, intent(out) :: error
+
+   type(structure_type) :: mol
+   type(radius_screening) :: screen
+
+   call get_slab(mol)
+
+   screen%thresh = 3.5_wp**2
+   call test_reduce_gen(error, mol, 12.0_wp, screen)
+
+end subroutine test_reduce_radius_slab
+
+
+!> Rejecting every pair leaves only the diagonal without periodic self images
+subroutine test_reduce_reject_feo2(error)
+
+   !> Error handling
+   type(error_type), allocatable, intent(out) :: error
+
+   type(structure_type) :: mol
+   type(reject_screening) :: screen
+
+   call get_structure(mol, "feo2")
+   call test_reduce_gen(error, mol, 12.0_wp, screen)
+
+end subroutine test_reduce_reject_feo2
 
 
 !> Regression test for reusing a wignerseitz_cell across new_csr_list calls

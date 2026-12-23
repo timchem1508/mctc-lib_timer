@@ -94,7 +94,8 @@ module mctc_csrlist_type
    implicit none
    private
 
-   public :: csr_list, new_csr_list, compute_grid, get_linked_cell, grid_type
+   public :: csr_list, new_csr_list, reduce_list, compute_grid, get_linked_cell, &
+      & grid_type
 
 
    !> Neighborlist in CSR format
@@ -238,6 +239,130 @@ subroutine new_csr_list(self, screen, mol, error, wsc, cutoff, trans, complete)
    end if
 
 end subroutine new_csr_list
+
+
+!> Reduce a neighborlist to the pairs and images kept by a tighter screening,
+!> without a new neighbor search. The diagonal entries always stay and the rows
+!> keep their order, i.e., a sorted list remains sorted.
+subroutine reduce_list(self, screen, mol, reduced)
+
+   !> Neighborlist with the larger cutoff, half or complete, holds the images of
+   !> its pairs for periodic systems
+   type(csr_list), intent(in) :: self
+
+   !> Screening instance, its threshold is used as given
+   class(screening_type), intent(in) :: screen
+
+   !> Structure type
+   type(structure_type), intent(in) :: mol
+
+   !> Reduced neighborlist, refers to the cutoff and translations of the input
+   type(csr_list), intent(out) :: reduced
+
+   integer :: iat, jat, nat, nimg
+   integer(i8) :: kat, lat, img, first, last, pos, npair
+   real(wp) :: vec(3), r2
+   logical :: periodic
+   logical, allocatable :: keep(:)
+   integer(i8), allocatable :: offset(:)
+
+   nat = size(self%inl) - 1
+   periodic = allocated(self%nltr)
+
+   reduced%complete = self%complete
+   if (allocated(self%cutoff)) reduced%cutoff = self%cutoff
+   if (allocated(self%trans)) reduced%trans = self%trans
+
+   ! Without periodic images each entry of the list is its own single image
+   if (periodic) then
+      allocate(keep(size(self%nltr, kind=i8)))
+   else
+      allocate(keep(size(self%nlat, kind=i8)))
+   end if
+   allocate(reduced%inl(nat + 1), offset(nat + 1), source=1_i8)
+
+   ! 1. Screen all images and count the remaining entries of each row
+   !$omp parallel do default(none) schedule(runtime) &
+   !$omp shared(self, screen, mol, reduced, nat, periodic, keep, offset) &
+   !$omp private(iat, jat, kat, img, first, last, nimg, npair, pos, vec, r2)
+   do iat = 1, nat
+      npair = 0
+      pos = 0
+      do kat = self%inl(iat), self%inl(iat + 1) - 1
+         jat = self%nlat(kat)
+         first = kat
+         last = kat
+         if (periodic) then
+            first = self%inltr(kat)
+            last = self%inltr(kat + 1) - 1
+         end if
+
+         nimg = 0
+         do img = first, last
+            vec(:) = mol%xyz(:, iat) - mol%xyz(:, jat)
+            if (periodic) vec(:) = vec - self%trans(:, self%nltr(img))
+            r2 = sum(vec**2)
+            ! The atom itself is no image of the diagonal entry
+            keep(img) = .false.
+            if (r2 < epsilon(0.0_wp)) cycle
+            call screen%check_pair(mol, iat, jat, r2, keep(img))
+            if (keep(img)) nimg = nimg + 1
+         end do
+
+         if (nimg > 0 .or. kat == self%inl(iat)) npair = npair + 1
+         pos = pos + nimg
+      end do
+      reduced%inl(iat + 1) = npair
+      offset(iat + 1) = pos
+   end do
+   !$omp end parallel do
+
+   ! 2. Offsets of each atom in the neighbor and the translation map
+   do iat = 1, nat
+      reduced%inl(iat + 1) = reduced%inl(iat) + reduced%inl(iat + 1)
+      offset(iat + 1) = offset(iat) + offset(iat + 1)
+   end do
+   npair = reduced%inl(nat + 1) - 1
+
+   allocate(reduced%nlat(npair))
+   if (periodic) then
+      allocate(reduced%inltr(npair + 1))
+      allocate(reduced%nltr(offset(nat + 1) - 1))
+      reduced%inltr(npair + 1) = offset(nat + 1)
+   end if
+
+   ! 3. Move the remaining entries to the reduced list
+   !$omp parallel do default(none) schedule(runtime) &
+   !$omp shared(self, reduced, nat, periodic, keep, offset) &
+   !$omp private(iat, kat, lat, img, first, last, pos)
+   do iat = 1, nat
+      lat = reduced%inl(iat)
+      pos = offset(iat)
+      do kat = self%inl(iat), self%inl(iat + 1) - 1
+         first = kat
+         last = kat
+         if (periodic) then
+            first = self%inltr(kat)
+            last = self%inltr(kat + 1) - 1
+         end if
+         if (kat > self%inl(iat) .and. .not. any(keep(first:last))) cycle
+
+         reduced%nlat(lat) = self%nlat(kat)
+         if (periodic) then
+            reduced%inltr(lat) = pos
+            do img = first, last
+               if (.not. keep(img)) cycle
+               reduced%nltr(pos) = self%nltr(img)
+               pos = pos + 1
+            end do
+         end if
+         lat = lat + 1
+      end do
+   end do
+   !$omp end parallel do
+
+end subroutine reduce_list
+
 
 !> Rebuild the neighbors of lower index from a half list, the rows are ordered as
 !> by `sort_neighborlist`

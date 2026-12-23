@@ -499,6 +499,8 @@ Notes on the layout:
 - The screening decides which pairs and images enter the list. ``distance_screening`` keeps everything within the cutoff;
   extend ``screening_type`` and implement ``check_pair`` to apply another criterion.
   The linked cells are built from the cutoff, so it must enclose all pairs accepted by the screening.
+- ``reduce_list`` filters an existing list with a tighter screening and returns the smaller list without a new neighbor search:
+  ``call reduce_list(list, screen, mol, reduced)``. The threshold of the screening is used as given, set ``screen%thresh`` to the squared cutoff for ``distance_screening``.
 - By default only the upper triangle (``jat > iat``) is stored; pass ``complete=.true.`` for the full matrix.
 - In periodic systems the images of each pair form a second-level CSR list:
   the translations of entry ``kat`` are ``list%trans(:, list%nltr(img))`` for ``img`` from ``inltr(kat)`` to ``inltr(kat+1)-1``.
